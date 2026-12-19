@@ -743,7 +743,7 @@ describe("bench:ledger: verdicts from the ledger as a test set", () => {
     writeFileSync(join(dir, "store.json"), JSON.stringify({
       "ledger:2026-10-25": [
         { id: "a", at: 2, session: "s1", prompt: long.slice(0, 200), jev: "opus", decider: "Jev", label: "fable" },
-        { id: "b", at: 1, session: "gone", prompt: "rename foo", jev: "haiku", decider: "gemini-decision-2", label: "haiku" },
+        { id: "b", at: 1, session: "gone", prompt: "rename foo", jev: "haiku", decider: "d3-ultra", label: "haiku" },
         { id: "c", at: 3, prompt: "unlabelled", jev: "sonnet" },
         { id: "d", at: 4, prompt: "unrouted", skipped: "timed out" },
       ],
@@ -753,7 +753,7 @@ describe("bench:ledger: verdicts from the ledger as a test set", () => {
     const r = spawnSync(process.execPath, ["--experimental-strip-types", "scripts/bench/ledger.mjs", "--store", join(dir, "store.json"), "--dir", dir, "--out", out], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     const rows = readFileSync(out, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    assert.deepEqual(rows.map((x) => [x.prompt.length > 200, x.tier, x.jev, x.decider]), [[false, "haiku", "haiku", "gemini-decision-2"], [true, "fable", "opus", "Jev"]]);
+    assert.deepEqual(rows.map((x) => [x.prompt.length > 200, x.tier, x.jev, x.decider]), [[false, "haiku", "haiku", "d3-ultra"], [true, "fable", "opus", "Jev"]]);
     assert.match(r.stdout, /2 turns written .* \(2 labelled, 1 with the whole prompt from the transcript\)/);
     const all = spawnSync(process.execPath, ["--experimental-strip-types", "scripts/bench/ledger.mjs", "--store", join(dir, "store.json"), "--dir", dir, "--out", out, "--all"], { encoding: "utf8" });
     assert.equal(all.status, 0, all.stderr);
@@ -786,8 +786,9 @@ describe("bench:ledger: verdicts from the ledger as a test set", () => {
 });
 
 
-describe("bench:run asks OpenCode Go too", () => {
-  test("opencodego:<model> is a route of its own", () => {
+describe("bench:run asks vLLM Semantic Router too", () => {
+  test("vllm:<model> is a route of its own", () => {
+    assert.deepEqual(specOf("vllm:vllm-sr/d3-ultra"), { route: "vllm", model: "vllm-sr/d3-ultra" });
     assert.deepEqual(specOf("opencodego:gemini-decision-2"), { route: "opencodego", model: "gemini-decision-2" });
     assert.deepEqual(specOf("laya:multilingual"), { route: "laya", model: "multilingual" });
     assert.deepEqual(specOf("typesafe/jev-1.14"), { route: "openrouter", model: "typesafe/jev-1.14" });
@@ -800,10 +801,22 @@ describe("bench:run asks OpenCode Go too", () => {
       seen.push({ url, auth: init.headers.authorization });
       return new Response(JSON.stringify({ answers }), { status: 200 });
     };
-    const r = await run({ cases: [{ id: 1, prompt: "refactor it", tier: "opus" }], models: ["opencodego:gemini-decision-2"], base: "https://openrouter.ai", api: "decisions", key: "or", opencodegoKey: "oc-key", fetchImpl, confidence: "router" });
-    assert.deepEqual(seen, [{ url: "https://opencode.ai/inference/go/systemone/v1/systemone", auth: "Bearer oc-key" }]);
-    const row = r.rows["opencodego:gemini-decision-2"]![0];
+    const r = await run({ cases: [{ id: 1, prompt: "refactor it", tier: "opus" }], models: ["vllm:vllm-sr/d3-ultra"], base: "https://openrouter.ai", api: "decisions", key: "or", vllmKey: "v-key", fetchImpl, confidence: "router" });
+    assert.deepEqual(seen, [{ url: "https://app.vllm-sr.ai/v1/systemone", auth: "Bearer v-key" }]);
+    const row = r.rows["vllm:vllm-sr/d3-ultra"]![0];
     assert.equal(row.pick, "opus");
     assert.ok(Math.abs(row.confidence - 0.6) < 1e-9, "its own 0.99 is not read: the probabilities are");
+  });
+
+  test("OpenCode Go is asked at its System One endpoint with the OpenCode key", async () => {
+    const seen: string[] = [];
+    const answers = { tier: { type: "choice", choice: "haiku", probabilities: { haiku: 0.9, sonnet: 0.05, opus: 0.03, fable: 0.02 } } };
+    const fetchImpl = async (url: string, init: { headers: Record<string, string> }) => {
+      seen.push(`${url} ${init.headers.authorization}`);
+      return new Response(JSON.stringify({ answers }), { status: 200 });
+    };
+    const r = await run({ cases: [{ id: 1, prompt: "rename foo", tier: "haiku" }], models: ["opencodego:gemini-decision-2"], base: "https://openrouter.ai", api: "decisions", key: "or", opencodegoKey: "oc-key", fetchImpl });
+    assert.deepEqual(seen, ["https://opencode.ai/inference/go/systemone/v1/systemone Bearer oc-key"]);
+    assert.equal(r.rows["opencodego:gemini-decision-2"]![0].pick, "haiku");
   });
 });

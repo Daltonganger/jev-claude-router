@@ -22,16 +22,17 @@
   probabilities. `npm run check-jev` now reads every route's settings, not
   only TypeSafe's and the gateway's.
 
-### Chores
-
-- **vLLM Semantic Router removed.** Its decision endpoint answers only
-  `502 upstream request failed`. The `vllm` route, `VLLM_SR_API_KEY`,
-  `VLLM_SR_MODEL` and `vllm:<model>` in `bench:run` are gone;
-  `opencodego:<model>` takes its place in `bench:run`. With no
-  `JEV_ROUTER_PROVIDER` set, TypeSafe is chosen first again. `vllm` in
-  `JEV_ROUTER_PROVIDER` is now an unknown name and is passed over.
+- **`opencodego:<model>` in `bench:run`**, with `OPENCODE_API_KEY`, to
+  measure OpenCode Go's decision models on your own prompts.
 
 ### Fixes
+
+- **vLLM Semantic Router on its new address.** The free decision API moved
+  to `https://app.vllm-sr.ai/v1/systemone` on 2026-12-16;
+  `decision.vllm-sr.ai` no longer resolves, so every vLLM question failed.
+  The `vllm` route and `vllm:<model>` in `bench:run` now use the new host.
+  `vllm-sr/d3-turbo` is answered by d3-ultra there. A free key comes from
+  `https://app.vllm-sr.ai/keys`; free keys are for research and evaluation.
 
 - **Model updates without an Anthropic API key.** The catalog's `defaults`
   selects each tier's model at session start, including on Pro and Max.

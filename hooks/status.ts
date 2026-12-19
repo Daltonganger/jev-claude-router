@@ -1197,7 +1197,7 @@ export function statusReport(status: Status): string {
       openrouter: "OPENROUTER_API_KEY",
       commandcode: "COMMANDCODE_API_KEY",
       opencode: "OPENCODE_API_KEY",
-      opencodego: "OPENCODEGO_API_KEY",
+      opencodego: "OPENCODE_API_KEY",
       laya: "LAYA_BASE_URL",
       vllm: "VLLM_SR_API_KEY",
     }[status.provider.name];

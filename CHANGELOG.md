@@ -12,13 +12,15 @@
 
 ### Features
 
-- **Google's Decision 2 through OpenCodeGO.** A new route, `opencodego`,
-  asks `opencodego-decisions/google/decision-2` on the Bifrost gateway at
-  `https://ai.2631.eu/v1/decisions` with `OPENCODEGO_API_KEY` (a virtual
-  key). The key alone chooses it, ahead of vLLM; `JEV_ROUTER_PROVIDER=opencodego,openrouter`
-  keeps Jev as the backup. `OPENCODEGO_MODEL` names another model there.
-  Its answers are read for their probabilities. `npm run check-jev` now
-  reads every route's settings, not only TypeSafe's and the gateway's.
+- **Gemini Decision 2 through OpenCode Go.** A new route, `opencodego`,
+  asks `gemini-decision-2` on OpenCode Go's System One endpoint
+  (`https://opencode.ai/inference/go/systemone/v1/systemone`) with
+  `OPENCODE_API_KEY`. Name it in `JEV_ROUTER_PROVIDER`, e.g.
+  `opencodego,openrouter` to keep Jev as the backup; like the other
+  OpenCode route, the key alone never chooses it. `OPENCODEGO_MODEL` names
+  another of Go's decision models. Its answers are read for their
+  probabilities. `npm run check-jev` now reads every route's settings, not
+  only TypeSafe's and the gateway's.
 
 ### Fixes
 

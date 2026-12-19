@@ -620,7 +620,6 @@ async function seedSettings(
     LAYA_MODEL: await $.env.get("LAYA_MODEL"),
     VLLM_SR_API_KEY: await $.env.get("VLLM_SR_API_KEY"),
     VLLM_SR_MODEL: await $.env.get("VLLM_SR_MODEL"),
-    OPENCODEGO_API_KEY: await $.env.get("OPENCODEGO_API_KEY"),
     OPENCODEGO_MODEL: await $.env.get("OPENCODEGO_MODEL"),
   });
   // Each route's model with its own wording of the tier question, when it has

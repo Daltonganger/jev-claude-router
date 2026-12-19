@@ -799,7 +799,10 @@ describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25
   const laya: ProviderOk = { ok: true, name: "laya", endpoint: "https://nas.lan/v1/systemone", model: "laya", apiKey: "" };
   const answer = answered({ answers: { tier: { type: "choice", choice: "opus" } } });
   const down: HttpResponseLike = { ok: false, status: 503, text: "" };
-  const base = { state: "refactor the parser", offered: TIERS, timeoutMs: 1500 };
+  // A fixed clock: waits here are the fake timers' alone. The real clock moves a
+  // millisecond now and then on a busy runner, which turned the 1500ms budget
+  // into 1499 and a start of 0 into 1.
+  const base = { state: "refactor the parser", offered: TIERS, timeoutMs: 1500, now: () => 0 };
   const tick = () => new Promise((r) => setTimeout(r, 0));
   function later<T>() {
     let resolve!: (v: T) => void;

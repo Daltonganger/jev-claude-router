@@ -10,6 +10,16 @@
 
 ## Unreleased
 
+### Features
+
+- **Google's Decision 2 through OpenCodeGO.** A new route, `opencodego`,
+  asks `opencodego-decisions/google/decision-2` on the Bifrost gateway at
+  `https://ai.2631.eu/v1/decisions` with `OPENCODEGO_API_KEY` (a virtual
+  key). The key alone chooses it, ahead of vLLM; `JEV_ROUTER_PROVIDER=opencodego,openrouter`
+  keeps Jev as the backup. `OPENCODEGO_MODEL` names another model there.
+  Its answers are read for their probabilities. `npm run check-jev` now
+  reads every route's settings, not only TypeSafe's and the gateway's.
+
 ### Fixes
 
 - **Model updates without an Anthropic API key.** The catalog's `defaults`

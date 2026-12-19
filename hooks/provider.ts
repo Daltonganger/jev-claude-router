@@ -5,11 +5,13 @@
  * Precedence:
  * 1. JEV_ROUTER_PROVIDER forces one, or a list tried in order
  *    (`laya,openrouter`): typesafe, gateway, openrouter, commandcode,
- *    opencode, laya, vllm. A named route whose key or URL is missing is an error.
- * 2. TypeSafe direct if TYPESAFE_API_KEY is set
- * 3. Laya if LAYA_BASE_URL is set
- * 4. Gateway if AI_GATEWAY_API_KEY is set
- * 5. Error if none is set
+ *    opencode, opencodego, laya, vllm. A named route whose key or URL is
+ *    missing is an error.
+ * 2. OpenCodeGO if OPENCODEGO_API_KEY is set, else vLLM if VLLM_SR_API_KEY is
+ * 3. TypeSafe direct if TYPESAFE_API_KEY is set
+ * 4. Laya if LAYA_BASE_URL is set
+ * 5. Gateway if AI_GATEWAY_API_KEY is set
+ * 6. Error if none is set
  *
  * OpenRouter, Command Code and OpenCode are never chosen by their key alone:
  * those keys are used for other things, and picking one would send every
@@ -36,7 +38,7 @@
  * TypeSafe's own advice is to pin (`jev-1.13.0` on api.typesafe.ai).
  */
 
-export type RouteName = "typesafe" | "gateway" | "openrouter" | "commandcode" | "opencode" | "laya" | "vllm";
+export type RouteName = "typesafe" | "gateway" | "openrouter" | "commandcode" | "opencode" | "opencodego" | "laya" | "vllm";
 
 export type ProviderOk = {
   ok: true;
@@ -78,6 +80,10 @@ export type ProviderEnv = {
   VLLM_SR_API_KEY?: string | undefined;
   /** The model on vLLM Semantic Router; wins over JEV_ROUTER_JEV_MODEL, which is Jev's id and reaches every route in a list. */
   VLLM_SR_MODEL?: string | undefined;
+  /** A Bifrost virtual key (`sk-bf-…`) for the OpenCodeGO decisions gateway at ai.2631.eu. */
+  OPENCODEGO_API_KEY?: string | undefined;
+  /** The decision model behind OpenCodeGO; wins over JEV_ROUTER_JEV_MODEL, which is Jev's id. */
+  OPENCODEGO_MODEL?: string | undefined;
 };
 
 const TYPESAFE_MODEL_DEFAULT = "jev-latest";
@@ -122,7 +128,7 @@ export function confidenceSourceOf(name: RouteName, model?: string): "jev" | "x_
  */
 const OPENROUTER_DECISIONS = "https://openrouter.ai/api/alpha/decisions";
 
-const FIXED: Record<"openrouter" | "commandcode" | "opencode" | "vllm", { endpoint: string; model: string | null; keyEnv: keyof ProviderEnv }> = {
+const FIXED: Record<"openrouter" | "commandcode" | "opencode" | "opencodego" | "vllm", { endpoint: string; model: string | null; keyEnv: keyof ProviderEnv }> = {
   // Jev 1.14 on OpenRouter: https://openrouter.ai/typesafe/jev-1.14
   openrouter: { endpoint: "https://openrouter.ai/api/v1/systemone", model: "typesafe/jev-1.14", keyEnv: "OPENROUTER_API_KEY" },
   // Provider API, GOAT plan and above: https://commandcode.ai/models/jev-1-14-0
@@ -131,6 +137,11 @@ const FIXED: Record<"openrouter" | "commandcode" | "opencode" | "vllm", { endpoi
   opencode: { endpoint: "https://opencode.ai/inference/systemone/v1/systemone", model: null, keyEnv: "OPENCODE_API_KEY" },
   // vLLM Semantic Router's decision endpoint (System One shape). Not Jev: its answers are read for probabilities.
   vllm: { endpoint: "https://decision.vllm-sr.ai/v1/systemone", model: "vllm-sr/d3-ultra", keyEnv: "VLLM_SR_API_KEY" },
+  // OpenCodeGO's decision models behind a Bifrost gateway. It takes the System
+  // One body (state, questions, model) and a Bearer virtual key. The provider
+  // prefix matters: a bare `google/decision-2` is served by another provider.
+  // Not Jev: its answers are read for probabilities.
+  opencodego: { endpoint: "https://ai.2631.eu/v1/decisions", model: "opencodego-decisions/google/decision-2", keyEnv: "OPENCODEGO_API_KEY" },
 };
 
 /**
@@ -268,7 +279,9 @@ function build(name: RouteName, env: ProviderEnv): ProviderResult {
       const route = FIXED[name];
       const key = keyOf(env[route.keyEnv]);
       if (!key) return { ok: false, reason: `JEV_ROUTER_PROVIDER=${name} but ${String(route.keyEnv)} is not set` };
-      const model = (name === "vllm" ? (env.VLLM_SR_MODEL ?? "").trim() : pinned) || route.model;
+      // Jev's pinned id never reaches a route that serves another decision model.
+      const own = name === "vllm" ? env.VLLM_SR_MODEL : name === "opencodego" ? env.OPENCODEGO_MODEL : undefined;
+      const model = (name === "vllm" || name === "opencodego" ? (own ?? "").trim() : pinned) || route.model;
       if (!model) return { ok: false, reason: `${name} needs JEV_ROUTER_JEV_MODEL: its model id for Jev is not known to the router` };
       const decisions = name === "openrouter" && (env.JEV_ROUTER_API ?? "").trim().toLowerCase() === "decisions";
       return {
@@ -295,6 +308,9 @@ const NAMES: Record<string, RouteName> = {
   commandcode: "commandcode",
   "command-code": "commandcode",
   opencode: "opencode",
+  opencodego: "opencodego",
+  "opencode-go": "opencodego",
+  "decision-2": "opencodego",
   laya: "laya",
   vllm: "vllm",
   "vllm-sr": "vllm",
@@ -317,6 +333,7 @@ function checked(p: ProviderResult, env: ProviderEnv): ProviderResult {
     openrouter: "OPENROUTER_API_KEY",
     commandcode: "COMMANDCODE_API_KEY",
     opencode: "OPENCODE_API_KEY",
+    opencodego: "OPENCODEGO_API_KEY",
     laya: "LAYA_API_KEY",
     vllm: "VLLM_SR_API_KEY",
   }[p.name];
@@ -324,7 +341,7 @@ function checked(p: ProviderResult, env: ProviderEnv): ProviderResult {
   if (!noKeyNeeded && !/^[\x21-\x7e]+$/.test(p.apiKey))
     return { ok: false, reason: `${keyName} has a line break, space or other character a key cannot have` };
   if (p.name !== "gateway" && !/^[\w.:/@+-]{1,100}$/.test(p.model))
-    return { ok: false, reason: "JEV_ROUTER_JEV_MODEL (or VLLM_SR_MODEL) is not a model id" };
+    return { ok: false, reason: "JEV_ROUTER_JEV_MODEL (or VLLM_SR_MODEL, OPENCODEGO_MODEL) is not a model id" };
   void env;
   return p;
 }
@@ -347,11 +364,12 @@ export function providersOf(raw: ProviderEnv): { ok: true; providers: ProviderOk
   // An unknown name falls back to choosing by the keys set, as before.
   const wanted: RouteName[] = [...new Set(named)];
   if (wanted.length === 0) {
-    if (keyOf(env.VLLM_SR_API_KEY)) wanted.push("vllm");
+    if (keyOf(env.OPENCODEGO_API_KEY)) wanted.push("opencodego");
+    else if (keyOf(env.VLLM_SR_API_KEY)) wanted.push("vllm");
     else if (env.TYPESAFE_API_KEY) wanted.push("typesafe");
     else if ((env.LAYA_BASE_URL ?? "").trim()) wanted.push("laya");
     else if (env.AI_GATEWAY_API_KEY) wanted.push("gateway");
-    else return { ok: false, reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set" };
+    else return { ok: false, reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, OPENCODEGO_API_KEY, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set" };
   }
   const providers: ProviderOk[] = [];
   for (const name of wanted) {

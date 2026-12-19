@@ -786,15 +786,15 @@ describe("bench:ledger: verdicts from the ledger as a test set", () => {
 });
 
 
-describe("bench:run asks vLLM Semantic Router too", () => {
-  test("vllm:<model> is a route of its own", () => {
+describe("bench:run asks vLLM Semantic Router and OpenCode Go too", () => {
+  test("vllm:<model> and opencodego:<model> are routes of their own; laya:<model> too, and anything else is OpenRouter", () => {
     assert.deepEqual(specOf("vllm:vllm-sr/d3-ultra"), { route: "vllm", model: "vllm-sr/d3-ultra" });
     assert.deepEqual(specOf("opencodego:gemini-decision-2"), { route: "opencodego", model: "gemini-decision-2" });
     assert.deepEqual(specOf("laya:multilingual"), { route: "laya", model: "multilingual" });
     assert.deepEqual(specOf("typesafe/jev-1.14"), { route: "openrouter", model: "typesafe/jev-1.14" });
   });
 
-  test("it is asked at its own address with its key, and read for its probabilities", async () => {
+  test("vLLM is asked at its own address with its key, and read for its probabilities", async () => {
     const seen: { url: string; auth: string | undefined }[] = [];
     const answers = { tier: { type: "choice", choice: "opus", confidence: 0.99, probabilities: { haiku: 0.1, sonnet: 0.1, opus: 0.7, fable: 0.1 } }, effort: { type: "score", score: 2 } };
     const fetchImpl = async (url: string, init: { headers: Record<string, string> }) => {

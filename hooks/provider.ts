@@ -127,7 +127,15 @@ export function confidenceSourceOf(name: RouteName, model?: string): "jev" | "x_
  */
 const OPENROUTER_DECISIONS = "https://openrouter.ai/api/alpha/decisions";
 
-const FIXED: Record<"openrouter" | "commandcode" | "opencode" | "opencodego" | "vllm", { endpoint: string; model: string | null; keyEnv: keyof ProviderEnv }> = {
+/**
+ * `modelEnv`: the route serves other decision models than Jev, and names its
+ * own in this variable; JEV_ROUTER_JEV_MODEL, which is Jev's id and reaches
+ * every route in a list, never does.
+ */
+const FIXED: Record<
+  "openrouter" | "commandcode" | "opencode" | "opencodego" | "vllm",
+  { endpoint: string; model: string | null; keyEnv: keyof ProviderEnv; modelEnv?: keyof ProviderEnv }
+> = {
   // Jev 1.14 on OpenRouter: https://openrouter.ai/typesafe/jev-1.14
   openrouter: { endpoint: "https://openrouter.ai/api/v1/systemone", model: "typesafe/jev-1.14", keyEnv: "OPENROUTER_API_KEY" },
   // Provider API, GOAT plan and above: https://commandcode.ai/models/jev-1-14-0
@@ -137,12 +145,12 @@ const FIXED: Record<"openrouter" | "commandcode" | "opencode" | "opencodego" | "
   // vLLM Semantic Router's free decision API (System One shape), on app.vllm-sr.ai
   // since 2026-12-16; decision.vllm-sr.ai is retired. Free keys are for research
   // and evaluation. Not Jev: its answers are read for probabilities.
-  vllm: { endpoint: "https://app.vllm-sr.ai/v1/systemone", model: "vllm-sr/d3-ultra", keyEnv: "VLLM_SR_API_KEY" },
+  vllm: { endpoint: "https://app.vllm-sr.ai/v1/systemone", model: "vllm-sr/d3-ultra", keyEnv: "VLLM_SR_API_KEY", modelEnv: "VLLM_SR_MODEL" },
   // OpenCode Go's System One endpoint, with the subscriber's OpenCode key:
   // https://opencode.ai/docs/console/go. Its decision models are listed at
   // https://opencode.ai/inference/go/v1/models; Google's Gemini Decision 2 is
   // the default. Not Jev: its answers are read for probabilities.
-  opencodego: { endpoint: "https://opencode.ai/inference/go/systemone/v1/systemone", model: "gemini-decision-2", keyEnv: "OPENCODE_API_KEY" },
+  opencodego: { endpoint: "https://opencode.ai/inference/go/systemone/v1/systemone", model: "gemini-decision-2", keyEnv: "OPENCODE_API_KEY", modelEnv: "OPENCODEGO_MODEL" },
 };
 
 /**
@@ -281,8 +289,7 @@ function build(name: RouteName, env: ProviderEnv): ProviderResult {
       const key = keyOf(env[route.keyEnv]);
       if (!key) return { ok: false, reason: `JEV_ROUTER_PROVIDER=${name} but ${String(route.keyEnv)} is not set` };
       // Jev's pinned id never reaches a route that serves another decision model.
-      const own = name === "vllm" ? env.VLLM_SR_MODEL : name === "opencodego" ? env.OPENCODEGO_MODEL : undefined;
-      const model = (name === "vllm" || name === "opencodego" ? (own ?? "").trim() : pinned) || route.model;
+      const model = (route.modelEnv !== undefined ? (env[route.modelEnv] ?? "").trim() : pinned) || route.model;
       if (!model) return { ok: false, reason: `${name} needs JEV_ROUTER_JEV_MODEL: its model id for Jev is not known to the router` };
       const decisions = name === "openrouter" && (env.JEV_ROUTER_API ?? "").trim().toLowerCase() === "decisions";
       return {

@@ -47,7 +47,7 @@ const typeafeProvider: ProviderResult = {
 
 const noKeyProvider: ProviderResult = {
   ok: false,
-  reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set",
+  reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set",
 };
 
 const base = {
@@ -120,7 +120,7 @@ describe("jev", () => {
     assert.equal(called, false);
     assert.match(
       got.ok === false ? got.reason : "",
-      /no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set/,
+      /no decision model set up: none of JEV_ROUTER_PROVIDER, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set/,
     );
   });
 
@@ -794,7 +794,7 @@ describe("askJevRace: every provider at once, the first named preferred", () => 
 });
 
 describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25)", () => {
-  const vllm: ProviderOk = { ok: true, name: "vllm", endpoint: "https://decision.vllm-sr.ai/v1/systemone", model: "vllm-sr/d3-ultra", apiKey: "k1" };
+  const go: ProviderOk = { ok: true, name: "opencodego", endpoint: "https://opencode.ai/inference/go/systemone/v1/systemone", model: "gemini-decision-2", apiKey: "k1" };
   const openrouter: ProviderOk = { ok: true, name: "openrouter", endpoint: "https://openrouter.ai/api/v1/systemone", model: "typesafe/jev-1.14", apiKey: "k2" };
   const laya: ProviderOk = { ok: true, name: "laya", endpoint: "https://nas.lan/v1/systemone", model: "laya", apiKey: "" };
   const answer = answered({ answers: { tier: { type: "choice", choice: "opus" } } });
@@ -830,17 +830,17 @@ describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25
     const t = timers();
     const urls: string[] = [];
     const first = later<HttpResponseLike>();
-    const result = askJevRace({ ...base, staggerMs: 400, sleep: t.sleep, providers: [vllm, openrouter], fetch: async (url: string) => (urls.push(url), first.promise) });
+    const result = askJevRace({ ...base, staggerMs: 400, sleep: t.sleep, providers: [go, openrouter], fetch: async (url: string) => (urls.push(url), first.promise) });
     await tick();
-    assert.deepEqual(hosts(urls), ["decision.vllm-sr.ai"], "the reserve waits");
+    assert.deepEqual(hosts(urls), ["opencode.ai"], "the reserve waits");
     first.resolve(answer);
     const r = await result;
     assert.ok(r.ok);
-    assert.equal(r.via, "vllm");
+    assert.equal(r.via, "opencodego");
     t.fire(400);
     await tick();
-    assert.deepEqual(hosts(urls), ["decision.vllm-sr.ai"], "and is never asked once an answer is taken");
-    assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome]), [["vllm", "won"], ["openrouter", "not asked"]]);
+    assert.deepEqual(hosts(urls), ["opencode.ai"], "and is never asked once an answer is taken");
+    assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome]), [["opencodego", "won"], ["openrouter", "not asked"]]);
   });
 
   test("past the stagger the reserve is asked too, and its answer taken after the grace", async () => {
@@ -850,18 +850,18 @@ describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25
       ...base,
       staggerMs: 400,
       sleep: t.sleep,
-      providers: [vllm, openrouter],
-      fetch: async (url: string) => (urls.push(url), url.includes("vllm") ? never() : answer),
+      providers: [go, openrouter],
+      fetch: async (url: string) => (urls.push(url), url.includes("opencode.ai") ? never() : answer),
     });
     await tick();
     t.fire(400);
     await tick();
-    assert.deepEqual(hosts(urls), ["decision.vllm-sr.ai", "openrouter.ai"]);
+    assert.deepEqual(hosts(urls), ["opencode.ai", "openrouter.ai"]);
     t.fire(DEFAULT_PREFER_MS);
     const r = await result;
     assert.ok(r.ok);
     assert.equal(r.via, "openrouter");
-    assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome]), [["vllm", "pending"], ["openrouter", "won"]]);
+    assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome]), [["opencodego", "pending"], ["openrouter", "won"]]);
     assert.equal(r.tries?.[0]?.start, 0);
     assert.equal(r.tries?.[0]?.ms, undefined, "still asking: no time of its own yet");
   });
@@ -869,10 +869,10 @@ describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25
   test("a first provider that fails asks the reserve at once, without waiting out the stagger", async () => {
     const t = timers();
     const urls: string[] = [];
-    const r = await askJevRace({ ...base, staggerMs: 400, sleep: t.sleep, providers: [vllm, openrouter], fetch: async (url: string) => (urls.push(url), url.includes("vllm") ? down : answer) });
+    const r = await askJevRace({ ...base, staggerMs: 400, sleep: t.sleep, providers: [go, openrouter], fetch: async (url: string) => (urls.push(url), url.includes("opencode.ai") ? down : answer) });
     assert.ok(r.ok);
     assert.equal(r.via, "openrouter");
-    assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome]), [["vllm", "failed"], ["openrouter", "won"]]);
+    assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome]), [["opencodego", "failed"], ["openrouter", "won"]]);
   });
 
   test("a third provider waits twice the stagger, and is asked when both before it fail", async () => {
@@ -882,7 +882,7 @@ describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25
       ...base,
       staggerMs: 300,
       sleep: t.sleep,
-      providers: [vllm, openrouter, laya],
+      providers: [go, openrouter, laya],
       fetch: async (url: string) => (urls.push(url), url.includes("nas.lan") ? answer : down),
     });
     const r = await result;
@@ -895,27 +895,27 @@ describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25
   test("all at once keeps every part, the loser's answer included", async () => {
     const t = timers();
     const first = later<HttpResponseLike>();
-    const result = askJevRace({ ...base, sleep: t.sleep, providers: [vllm, openrouter], fetch: async (url: string) => (url.includes("vllm") ? first.promise : answer) });
+    const result = askJevRace({ ...base, sleep: t.sleep, providers: [go, openrouter], fetch: async (url: string) => (url.includes("opencode.ai") ? first.promise : answer) });
     await tick();
     first.resolve(answer);
     const r = await result;
     assert.ok(r.ok);
-    assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome, x.start]), [["vllm", "won", 0], ["openrouter", "answered", 0]]);
+    assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome, x.start]), [["opencodego", "won", 0], ["openrouter", "answered", 0]]);
     assert.ok(r.tries?.every((x) => typeof x.ms === "number"));
   });
 
   test("all failing keeps each one's part", async () => {
-    const r = await askJevRace({ ...base, staggerMs: 100, sleep: timers().sleep, providers: [vllm, openrouter], fetch: async () => down });
+    const r = await askJevRace({ ...base, staggerMs: 100, sleep: timers().sleep, providers: [go, openrouter], fetch: async () => down });
     assert.ok(!r.ok);
-    assert.equal(r.reason, "vllm said HTTP 503; openrouter said HTTP 503");
+    assert.equal(r.reason, "opencodego said HTTP 503; openrouter said HTTP 503");
     assert.deepEqual(r.tries?.map((x) => x.outcome), ["failed", "failed"]);
   });
 
   test("the chain keeps each one's part too; one provider has none", async () => {
-    const r = await askJevChain({ ...base, sleep: timers().sleep, providers: [vllm, openrouter], fetch: async (url: string) => (url.includes("vllm") ? down : answer) });
+    const r = await askJevChain({ ...base, sleep: timers().sleep, providers: [go, openrouter], fetch: async (url: string) => (url.includes("opencode.ai") ? down : answer) });
     assert.ok(r.ok);
-    assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome]), [["vllm", "failed"], ["openrouter", "won"]]);
-    const one = await askJevChain({ ...base, sleep: timers().sleep, providers: [vllm], fetch: async () => answer });
+    assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome]), [["opencodego", "failed"], ["openrouter", "won"]]);
+    const one = await askJevChain({ ...base, sleep: timers().sleep, providers: [go], fetch: async () => answer });
     assert.equal(one.tries, undefined);
   });
 

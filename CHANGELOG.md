@@ -22,6 +22,15 @@
   probabilities. `npm run check-jev` now reads every route's settings, not
   only TypeSafe's and the gateway's.
 
+### Chores
+
+- **vLLM Semantic Router removed.** Its decision endpoint answers only
+  `502 upstream request failed`. The `vllm` route, `VLLM_SR_API_KEY`,
+  `VLLM_SR_MODEL` and `vllm:<model>` in `bench:run` are gone;
+  `opencodego:<model>` takes its place in `bench:run`. With no
+  `JEV_ROUTER_PROVIDER` set, TypeSafe is chosen first again. `vllm` in
+  `JEV_ROUTER_PROVIDER` is now an unknown name and is passed over.
+
 ### Fixes
 
 - **Model updates without an Anthropic API key.** The catalog's `defaults`

@@ -1199,7 +1199,6 @@ export function statusReport(status: Status): string {
       opencode: "OPENCODE_API_KEY",
       opencodego: "OPENCODE_API_KEY",
       laya: "LAYA_BASE_URL",
-      vllm: "VLLM_SR_API_KEY",
     }[status.provider.name];
     lines.push(
       `  provider  ${status.provider.name} · ${key} is set · ${plain(status.provider.model)}` +

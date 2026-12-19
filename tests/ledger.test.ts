@@ -41,11 +41,11 @@ const rec = (id: string, at: number, over: Partial<LedgerEntry> = {}): LedgerEnt
 
 describe("ledger: records", () => {
   test("a routed turn keeps what Jev named, what ran and who answered", () => {
-    const e = entryOf({ prompt: "x".repeat(500), ms: 412.6, decision: decision({ decider: "d3-ultra" }) }, "t1", NOW, "sess-1");
+    const e = entryOf({ prompt: "x".repeat(500), ms: 412.6, decision: decision({ decider: "gemini-decision-2" }) }, "t1", NOW, "sess-1");
     assert.equal(e.prompt.length, 200);
     assert.deepEqual({ ...e, prompt: undefined }, {
       id: "t1", at: NOW, session: "sess-1", prompt: undefined, digest: promptDigest("x".repeat(500)), ms: 413,
-      tier: "opus", model: "claude-opus-5-5", effort: "high", jev: "opus", confidence: 0.82, decider: "d3-ultra",
+      tier: "opus", model: "claude-opus-5-5", effort: "high", jev: "opus", confidence: 0.82, decider: "gemini-decision-2",
     });
   });
 
@@ -183,8 +183,8 @@ describe("ledger: stats", () => {
   const entries = [
     rec("1", NOW, { tier: "haiku", jev: "haiku", ms: 200, cost: 0.002, ...usage, label: "haiku" }),
     rec("2", NOW, { tier: "opus", jev: "opus", ms: 400, cost: 0.08, ...usage, label: "sonnet" }),
-    rec("3", NOW, { tier: "sonnet", jev: "opus", held: true, ms: 600, decider: "d3-ultra", cost: 0.04, ...usage, label: "fable" }),
-    rec("4", NOW, { jev: undefined, tier: undefined, skipped: "vllm: timed out after 1500ms; openrouter said HTTP 500" }),
+    rec("3", NOW, { tier: "sonnet", jev: "opus", held: true, ms: 600, decider: "gemini-decision-2", cost: 0.04, ...usage, label: "fable" }),
+    rec("4", NOW, { jev: undefined, tier: undefined, skipped: "opencodego: timed out after 1500ms; openrouter said HTTP 500" }),
   ];
 
   test("counts, deciders, the median, spend, and verdicts", () => {
@@ -193,23 +193,23 @@ describe("ledger: stats", () => {
     assert.equal(s.asked, 3);
     assert.equal(s.unrouted, 1);
     assert.deepEqual(s.ran, { haiku: 1, opus: 1, sonnet: 1 });
-    assert.deepEqual(s.deciders, [["Jev", 2], ["d3-ultra", 1]]);
+    assert.deepEqual(s.deciders, [["Jev", 2], ["gemini-decision-2", 1]]);
     assert.equal(s.held, 1);
     assert.equal(s.medianMs, 400);
     assert.ok(Math.abs(s.spent - 0.122) < 1e-9);
     assert.equal(s.priced, 3);
     assert.ok(s.always.opus! > s.always.sonnet! && s.always.sonnet! > s.always.haiku!);
     assert.deepEqual([s.labelled, s.agree, s.tooLow, s.tooHigh], [3, 1, 1, 1]);
-    assert.deepEqual(s.reasons, [["vllm: timed out; openrouter said HTTP 500", 1]]);
+    assert.deepEqual(s.reasons, [["opencodego: timed out; openrouter said HTTP 500", 1]]);
   });
 
   test("the report says it in a few lines", () => {
     const text = statsReport(statsOf(entries), "7 days");
     assert.match(text, /turns\s+4 — haiku 1 \(25%\) · sonnet 1 \(25%\) · opus 1 \(25%\)/);
-    assert.match(text, /decided\s+3 by Jev 2, d3-ultra 1, median 400ms · 1 held on the running tier/);
-    assert.match(text, /unrouted\s+1 \(25%\): vllm: timed out; openrouter said HTTP 500 ×1/);
+    assert.match(text, /decided\s+3 by Jev 2, gemini-decision-2 1, median 400ms · 1 held on the running tier/);
+    assert.match(text, /unrouted\s+1 \(25%\): opencodego: timed out; openrouter said HTTP 500 ×1/);
     assert.match(text, /spent\s+\$0\.122 at list price; the same tokens on always sonnet \$\d/);
-    assert.match(text, /verdicts\s+3 labelled: 33% right, 1 too low, 1 too high \(Jev 50% of 2, d3-ultra 0% of 1\)/);
+    assert.match(text, /verdicts\s+3 labelled: 33% right, 1 too low, 1 too high \(Jev 50% of 2, gemini-decision-2 0% of 1\)/);
     assert.match(statsReport(statsOf([]), "24 hours"), /No routed turns in this window yet/);
     assert.match(statsReport(statsOf(entries.slice(3)), "7 days"), /verdicts\s+none yet/);
     assert.match(statsReport(statsOf(entries), "7 days", { count: 2, reason: "store over 4 MiB" }), /missing\s+2 ledger writes failed in this session \(store over 4 MiB\): those turns are not counted/);
@@ -219,20 +219,20 @@ describe("ledger: stats", () => {
 
   test("each decision model's part when several were asked", () => {
     const race = [
-      rec("r1", NOW, { tries: [{ name: "vllm", outcome: "won", start: 0, ms: 400 }, { name: "openrouter", outcome: "not asked" }] }),
-      rec("r2", NOW, { tries: [{ name: "vllm", outcome: "timed out", start: 0, ms: 1500 }, { name: "openrouter", outcome: "won", start: 400, ms: 600 }] }),
-      rec("r3", NOW, { tries: [{ name: "vllm", outcome: "pending", start: 0 }, { name: "openrouter", outcome: "won", start: 400, ms: 500 }] }),
-      rec("r4", NOW, { tries: [{ name: "vllm", outcome: "won", start: 0, ms: 600 }, { name: "openrouter", outcome: "answered", start: 0, ms: 300 }] }),
+      rec("r1", NOW, { tries: [{ name: "opencodego", outcome: "won", start: 0, ms: 400 }, { name: "openrouter", outcome: "not asked" }] }),
+      rec("r2", NOW, { tries: [{ name: "opencodego", outcome: "timed out", start: 0, ms: 1500 }, { name: "openrouter", outcome: "won", start: 400, ms: 600 }] }),
+      rec("r3", NOW, { tries: [{ name: "opencodego", outcome: "pending", start: 0 }, { name: "openrouter", outcome: "won", start: 400, ms: 500 }] }),
+      rec("r4", NOW, { tries: [{ name: "opencodego", outcome: "won", start: 0, ms: 600 }, { name: "openrouter", outcome: "answered", start: 0, ms: 300 }] }),
     ];
     const s = statsOf(race);
     assert.deepEqual(s.race, [
-      ["vllm", { turns: 4, asked: 4, won: 2, lost: 1, failed: 0, timedOut: 1, medianMs: 500 }],
+      ["opencodego", { turns: 4, asked: 4, won: 2, lost: 1, failed: 0, timedOut: 1, medianMs: 500 }],
       ["openrouter", { turns: 4, asked: 3, won: 2, lost: 1, failed: 0, timedOut: 0, medianMs: 500 }],
     ]);
     const text = statsReport(s, "7 days");
-    assert.match(text, /race\s+vllm: asked 4 of 4, won 2, lost 1, timed out 1, median 500ms\n\s+openrouter: asked 3 of 4, won 2, lost 1, median 500ms/);
+    assert.match(text, /race\s+opencodego: asked 4 of 4, won 2, lost 1, timed out 1, median 500ms\n\s+openrouter: asked 3 of 4, won 2, lost 1, median 500ms/);
     assert.doesNotMatch(statsReport(statsOf(entries), "7 days"), /race/);
-    assert.deepEqual(entryOf({ prompt: "p", ms: 1, decision: decision() }, "t", NOW, "s", [{ name: "vllm", outcome: "won", start: 0, ms: 3 }]).tries, [{ name: "vllm", outcome: "won", start: 0, ms: 3 }]);
+    assert.deepEqual(entryOf({ prompt: "p", ms: 1, decision: decision() }, "t", NOW, "s", [{ name: "opencodego", outcome: "won", start: 0, ms: 3 }]).tries, [{ name: "opencodego", outcome: "won", start: 0, ms: 3 }]);
     assert.equal(entryOf({ prompt: "p", ms: 1, decision: decision() }, "t", NOW).tries, undefined);
   });
 

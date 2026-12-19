@@ -61,7 +61,7 @@ describe("providerOf", () => {
 
     assert.deepStrictEqual(provider, {
       ok: false,
-      reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set",
+      reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set",
     });
   });
 
@@ -386,34 +386,9 @@ describe("OpenRouter, Command Code and OpenCode", () => {
     });
   });
 
-  it("vLLM Semantic Router: its decision endpoint and d3-ultra, not Jev's id", () => {
-    assert.deepStrictEqual(providerOf(env({ JEV_ROUTER_PROVIDER: "vllm", VLLM_SR_API_KEY: "sk-test" })), {
-      ok: true,
-      name: "vllm",
-      endpoint: "https://decision.vllm-sr.ai/v1/systemone",
-      model: "vllm-sr/d3-ultra",
-      apiKey: "sk-test",
-    });
-    const pinned = providerOf(env({ JEV_ROUTER_PROVIDER: "vllm", VLLM_SR_API_KEY: "k", JEV_ROUTER_JEV_MODEL: "typesafe/jev-1.14" }));
-    assert.ok(pinned.ok);
-    assert.strictEqual(pinned.model, "vllm-sr/d3-ultra", "Jev's id never reaches this route");
-    const own = providerOf(env({ JEV_ROUTER_PROVIDER: "vllm", VLLM_SR_API_KEY: "k", VLLM_SR_MODEL: "vllm-sr/other" }));
-    assert.ok(own.ok);
-    assert.strictEqual(own.model, "vllm-sr/other");
-    assert.strictEqual(labelOf("vllm", "vllm-sr/d3-ultra"), "d3-ultra");
-    assert.strictEqual(confidenceSourceOf("vllm", "vllm-sr/d3-ultra"), "probabilities");
-  });
-
-  it("vLLM first, OpenRouter's Jev as the backup", () => {
-    const all = providersOf(env({ JEV_ROUTER_PROVIDER: "vllm,openrouter", VLLM_SR_API_KEY: "v", OPENROUTER_API_KEY: "o", JEV_ROUTER_JEV_MODEL: "typesafe/jev-1.14" }));
-    assert.ok(all.ok);
-    assert.deepStrictEqual(all.providers.map((p) => [p.name, p.model]), [["vllm", "vllm-sr/d3-ultra"], ["openrouter", "typesafe/jev-1.14"]]);
-  });
-
-  it("the vLLM key alone chooses it, and OpenRouter's key does not join it uninvited", () => {
-    const p = providersOf(env({ VLLM_SR_API_KEY: "v", OPENROUTER_API_KEY: "o" }));
-    assert.ok(p.ok);
-    assert.deepStrictEqual(p.providers.map((x) => x.name), ["vllm"]);
+  it("OpenRouter's key alone chooses nothing", () => {
+    const p = providersOf(env({ OPENROUTER_API_KEY: "o" }));
+    assert.ok(!p.ok);
   });
 
   it("OpenCode Go: Gemini Decision 2 on its System One endpoint, not Jev's id", () => {
@@ -435,9 +410,11 @@ describe("OpenRouter, Command Code and OpenCode", () => {
   });
 
   it("OpenCode Go is named, never chosen by the OpenCode key alone; a list keeps a backup", () => {
-    const alone = providersOf(env({ OPENCODE_API_KEY: "oc", VLLM_SR_API_KEY: "v" }));
+    const alone = providersOf(env({ OPENCODE_API_KEY: "oc", TYPESAFE_API_KEY: "ts" }));
     assert.ok(alone.ok);
-    assert.deepStrictEqual(alone.providers.map((x) => x.name), ["vllm"]);
+    assert.deepStrictEqual(alone.providers.map((x) => x.name), ["typesafe"]);
+    const none = providersOf(env({ OPENCODE_API_KEY: "oc" }));
+    assert.ok(!none.ok, "the OpenCode key alone sets up no route");
     const both = providersOf(env({ JEV_ROUTER_PROVIDER: "opencodego,openrouter", OPENCODE_API_KEY: "oc", OPENROUTER_API_KEY: "o" }));
     assert.ok(both.ok);
     assert.deepStrictEqual(both.providers.map((x) => [x.name, x.endpoint, x.model]), [
@@ -450,9 +427,9 @@ describe("OpenRouter, Command Code and OpenCode", () => {
   });
 
   it("a key with a space is refused by name", () => {
-    const p = providerOf(env({ JEV_ROUTER_PROVIDER: "vllm", VLLM_SR_API_KEY: "a b" }));
+    const p = providerOf(env({ JEV_ROUTER_PROVIDER: "opencodego", OPENCODE_API_KEY: "a b" }));
     assert.ok(!p.ok);
-    assert.match(p.reason, /VLLM_SR_API_KEY/);
+    assert.match(p.reason, /OPENCODE_API_KEY/);
   });
 
   it("OpenCode needs its model id given: the router does not know it", () => {
@@ -475,7 +452,7 @@ describe("OpenRouter, Command Code and OpenCode", () => {
   it("is never chosen by its key alone: that key is used for other things", () => {
     for (const key of ["OPENROUTER_API_KEY", "COMMANDCODE_API_KEY", "OPENCODE_API_KEY"] as const) {
       const p = providerOf(env({ [key]: "some-key" }));
-      assert.deepStrictEqual(p, { ok: false, reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set" });
+      assert.deepStrictEqual(p, { ok: false, reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set" });
     }
   });
 

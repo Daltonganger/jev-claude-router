@@ -477,7 +477,7 @@ export function staggerOf(raw: string | undefined): number {
  * first in list order that answers: a later one that answers sooner waits
  * `preferMs` for an earlier one still asking, then is taken. A provider that
  * times out does not spend the others' time, as it does in `askJevChain`,
- * so `vllm,openrouter` still routes when vLLM is slow.
+ * so `opencodego,openrouter` still routes when OpenCode Go is slow.
  *
  * With `staggerMs` 0 every provider is asked at once. Above 0, provider n is
  * asked n × `staggerMs` after the start, or at once when every provider before

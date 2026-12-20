@@ -56,6 +56,9 @@ function load(
   const bodies: Record<string, unknown>[] = [];
   /** Hosts whose routing requests fail with an HTTP error. */
   const failingHosts = new Set<string>();
+  /** `$.clock.every` timers, run by `tick()`. */
+  const timers: { ms: number; fn: () => void; live: boolean }[] = [];
+  let invalidations = 0;
 
   // Most register tests assume sticky off; production defaults sticky on.
   // Pass `JEV_ROUTER_STICKY: undefined` to exercise the real default.
@@ -69,7 +72,16 @@ function load(
   const $ = {
     env: { get: async (k: string) => merged[k] },
     // Time passes only for the catalog wait, and only when the catalog is hanging.
-    clock: { sleep: (ms?: number) => (ms === CATALOG_WAIT_MS && (catalogReply === "hang" || catalogReply instanceof Promise) ? Promise.resolve() : new Promise<never>(() => {})) },
+    clock: {
+      sleep: (ms?: number) => (ms === CATALOG_WAIT_MS && (catalogReply === "hang" || catalogReply instanceof Promise) ? Promise.resolve() : new Promise<never>(() => {})),
+      // Timers run only when a test calls `tick()`.
+      every: (ms: number, fn: () => void) => {
+        const timer = { ms, fn, live: true };
+        timers.push(timer);
+        return { cancel: () => void (timer.live = false) };
+      },
+    },
+    ui: { invalidate: () => void invalidations++ },
     http: {
       fetch: async (url: string, init?: { body?: string; headers?: Record<string, string> }) => {
         if (url.startsWith("https://api.anthropic.com/v1/models")) {
@@ -166,6 +178,9 @@ function load(
     listCalls: () => listCalls,
     /** How many times Jev was asked, and the last text it was asked about. */
     fetches: () => fetches,
+    /** Runs each live `$.clock.every` timer once; how many ran. */
+    tick: () => timers.filter((t) => t.live).map((t) => t.fn()).length,
+    invalidations: () => invalidations,
     lastState: () => lastState,
     /** What Jev answers from the next turn on. */
     setTier: (name: string, c = 0.91, s = 2, sc = 0.9) => {
@@ -4648,7 +4663,79 @@ describe("register: round-7 full-read findings (2026-09-29)", () => {
     kit.fail();
     await kit.hooks.get("turn.start")!(kit.$, { text: "y", turnId: "g2" }, async (e: unknown) => e);
     const out = await kit.hooks.get('ui.render:{"component":"SessionMode"}')!(kit.$, { props: { modes: [] } }, async (e: { props: { modes: string[] } }) => e);
-    assert.deepEqual(out.props.modes, ["jev: not routed"]);
+    assert.deepEqual(out.props.modes.filter((m: string) => !m.startsWith("cache ")), ["jev: not routed"]);
+  });
+});
+
+describe("register: the prompt cache countdown", () => {
+  const footer = async (kit: ReturnType<typeof load>) =>
+    (await kit.hooks.get('ui.render:{"component":"SessionMode"}')!(kit.$, { props: { modes: [] } }, async (e: { props: { modes: string[] } }) => e)).props.modes as string[];
+  const turn = async (kit: ReturnType<typeof load>, id: string, model = "claude-opus-5-5") => {
+    await kit.hooks.get("turn.start")!(kit.$, { text: "x", turnId: id }, async (e: unknown) => e);
+    await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, () => answeredBy(model)));
+  };
+  const realNow = Date.now;
+
+  test("counts down from the request in the footer, redrawn each second until it is cold", async () => {
+    let now = 1_797_000_000_000;
+    Date.now = () => now;
+    try {
+      const kit = load();
+      await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
+      assert.ok(!(await footer(kit)).some((m) => m.startsWith("cache ")), "no label before any request");
+      assert.equal(kit.tick(), 0, "no timer before any request");
+
+      await turn(kit, "c1");
+      assert.ok((await footer(kit)).includes("cache 60:00"));
+      const drawn = kit.invalidations();
+      now += 61_000;
+      assert.equal(kit.tick(), 1);
+      assert.ok(kit.invalidations() > drawn, "each tick redraws");
+      assert.ok((await footer(kit)).includes("cache 58:59"));
+
+      // A new request starts the time over, on one timer.
+      await turn(kit, "c2");
+      assert.ok((await footer(kit)).includes("cache 60:00"));
+      assert.equal(kit.tick(), 1);
+
+      // Past the hour: cold, and the timer stops after drawing it.
+      now += 60 * 60_000;
+      assert.ok((await footer(kit)).includes("cache cold"));
+      assert.equal(kit.tick(), 1);
+      assert.equal(kit.tick(), 0);
+
+      // /jev names it too.
+      const report = await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" }, async (e: unknown) => e);
+      assert.match(report.text, /prompt cache: opus-5-5 cold \(1h\)/);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("JEV_ROUTER_CACHE_TIMER=0 shows and runs nothing", async () => {
+    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_CACHE_TIMER: "0" });
+    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
+    await turn(kit, "d1");
+    assert.ok(!(await footer(kit)).some((m) => m.startsWith("cache ")));
+    assert.equal(kit.tick(), 0);
+  });
+
+  test("the countdown survives a reload of the module", async () => {
+    let now = 1_797_000_000_000;
+    Date.now = () => now;
+    try {
+      const shared = { store: new Map<string, unknown>(), id: "sess-cache" };
+      const first = load(undefined, shared);
+      await first.hooks.get("session.start")!(first.$, {}, async (e: unknown) => e);
+      await turn(first, "r1");
+      now += 10 * 60_000;
+      const second = load(undefined, shared);
+      await second.hooks.get("session.start")!(second.$, {}, async (e: unknown) => e);
+      await second.hooks.get("turn.start")!(second.$, { text: "/jev", turnId: "r2" }, async (e: unknown) => e);
+      assert.ok((await footer(second)).includes("cache 50:00"), String(await footer(second)));
+    } finally {
+      Date.now = realNow;
+    }
   });
 });
 

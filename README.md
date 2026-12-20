@@ -193,6 +193,28 @@ Lines after the first appear only when something did not run as Jev asked.
 `/jev quiet` hides the line and the summary without stopping routing;
 `/jev loud` brings them back.
 
+### The cache countdown
+
+The footer counts down, live, how long the prompt cache of the model that
+answered last stays warm: `cache 59:41`, then `cache cold` once it has
+expired. Claude's prompt cache is per model and lives for a fixed time from
+the request that last read or wrote it, five minutes or an hour as that
+write asked, and every request that hits it starts the time over. A message
+sent after it has gone cold writes the whole conversation into the cache
+again, at the write price.
+
+The lifetime comes from what each response reports it wrote
+(`ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`); a response that
+only read keeps the lifetime its model was last written with, and a write
+that names none is taken at `JEV_ROUTER_CACHE_TTL`. Only the main
+conversation counts: a subagent's cache is its own.
+
+The footer is drawn in the terminal and the desktop app. On a surface
+without one (the mobile apps, VS Code) the countdown is a dim row above the
+prompt instead: `cache 59:41 · opus-5-5`. `/jev` lists every model still
+known, the current one first: `prompt cache: opus-5-5 59:41 left (1h),
+haiku-5-5 cold (5m)`. `JEV_ROUTER_CACHE_TIMER=0` turns it off.
+
 ### `/jev`
 
 ```
@@ -530,6 +552,7 @@ flattered by them, so choose on one set and confirm on another that shares nothi
 | `JEV_ROUTER_PRICE_CHECK` | on | `0` turns both price checks off. |
 | `JEV_ROUTER_UPGRADE_MAX` | `1` | Dollars an upgrade may cost over staying (a plain number, `$` allowed), or `off`. |
 | `JEV_ROUTER_CACHE_TTL` | `1h` | Cache lifetime used for pricing: `1h` (what Claude Code writes) or `5m`. |
+| `JEV_ROUTER_CACHE_TIMER` | on | The live [cache countdown](#the-cache-countdown) in the footer; `0` turns it off. |
 | `JEV_ROUTER_CEILING` | `xhigh` | Effort ceiling: an effort for all tiers, or per tier, e.g. `fable:medium,opus:high`. |
 | `JEV_ROUTER_EXCLUDE` | | Tiers not offered to Jev at session start, e.g. `fable,haiku` (commas, semicolons or spaces); `/jev tiers` toggles this per session. |
 | `JEV_ROUTER_PLAN` | | `pro`, `max` or `api`: the tiers the plan does not cover are not offered, on top of `JEV_ROUTER_EXCLUDE`. Pro leaves out `fable` (an assumption, corrected in `catalog.json`), except during an offer that puts it in Pro's limits: the Fable 5.2 launch week, until 16 November 2026 23:59 PT, offers it, and a session still open when the offer ends drops it on its next turn. max and api leave out nothing. Unset offers every tier. `/jev tiers on fable` brings one back for a session. |
@@ -633,6 +656,7 @@ hooks/compaction/   the vendored fast-jev-compaction scoring (MIT)
 hooks/jev.ts        the Jev request, timeout and named failures
 hooks/provider.ts   which backend to use, with endpoints and keys resolved
 hooks/label.ts      the session-mode footer label
+hooks/cachetimer.ts the prompt cache countdown: lifetimes, labels, saved marks
 tests/              node:test suites; register.test.ts drives the real hooks
                     against a fake engine
 scripts/            check-jev, try-prompts, measure-switch-cost, bench-overhead

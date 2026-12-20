@@ -75,6 +75,7 @@ import {
   type Tier,
 } from "./policy.ts";
 import type { CatalogPlan } from "./catalog.ts";
+import { cacheLabel, cacheReport, cacheTimerOn, currentMark, leftMs, noteCache, withCacheLabel, type CacheMark, type CacheUsage } from "./cachetimer.ts";
 import {
   tierOfModel,
   baseModel,
@@ -424,6 +425,8 @@ type Settings = {
   bars: Bars;
   ceiling: Ceiling;
   ttl: Ttl;
+  /** `JEV_ROUTER_CACHE_TIMER`: the live countdown of the prompt cache. */
+  cacheTimer: boolean;
   allowOverride: boolean;
   notifyContinue: boolean;
   upgradeMax: number | null;
@@ -654,6 +657,7 @@ async function seedSettings(
     },
     ceiling: ceilingOf(await $.env.get("JEV_ROUTER_CEILING")),
     ttl: ttlOf(await $.env.get("JEV_ROUTER_CACHE_TTL")),
+    cacheTimer: cacheTimerOn(await $.env.get("JEV_ROUTER_CACHE_TIMER")),
     allowOverride: overrideAllowedOf(
       await $.env.get("JEV_ROUTER_ALLOW_OVERRIDE"),
     ),
@@ -1004,6 +1008,35 @@ async function releaseSession(
 }
 
 /** Where the session draws first (`terminal`, `desktop`, ...), or null in a plain -p run. */
+/**
+ * Redraws this plugin's drawings once a second while `warm` holds; the tick
+ * that finds it gone draws once more (`cache cold`), stops and says so. A
+ * reload stops the engine's timers with the old copy; the next response or
+ * drawing starts one again.
+ */
+function tickEverySecond(
+  $: {
+    clock: { every: (ms: number, fn: () => void) => { cancel: () => void } };
+    ui: { invalidate: (event: "ui.render") => void };
+  },
+  warm: () => boolean,
+  stopped: () => void,
+): { cancel: () => void } {
+  const timer = $.clock.every(1000, () => {
+    if (!warm()) {
+      timer.cancel();
+      stopped();
+    }
+    $.ui.invalidate("ui.render");
+  });
+  return timer;
+}
+
+/** Draws this plugin's footer and band again, for a changed countdown. */
+function redraw($: { ui: { invalidate: (event: "ui.render") => void } }): void {
+  $.ui.invalidate("ui.render");
+}
+
 async function surfaceOf($: {
   session: { surfaces: () => Promise<readonly string[]> };
 }): Promise<string | null> {
@@ -1126,6 +1159,28 @@ export function register(on: On) {
   let inert = false;
   /** The engine said the resumed session's cache has expired, and no response has written it since. */
   let cacheExpired = false;
+  /** When each model's prompt cache was last read or written by the main loop. */
+  let cacheMarks: readonly CacheMark[] = [];
+  /** The once-a-second redraw of the countdown, while the cache is warm. */
+  let cacheTicker: { cancel: () => void } | null = null;
+  /** The cache the next request reads is still warm, and this copy draws it. */
+  const cacheWarm = () => {
+    const mark = currentMark(cacheMarks);
+    return !inert && settings?.cacheTimer !== false && mark !== null && leftMs(mark, Date.now()) > 0;
+  };
+  /** A countdown is to be drawn and no timer redraws it yet. */
+  const tickerDue = () => cacheTicker === null && cacheWarm();
+  const tickerStopped = () => void (cacheTicker = null);
+  /**
+   * A main-loop response sent at `at`: its model's cache holds from then.
+   * True when the marks changed, for the caller to redraw.
+   */
+  const noteCacheAt = (at: number, usage: CacheUsage) => {
+    const next = noteCache(cacheMarks, at, usage, settings?.ttl ?? "1h");
+    if (next === cacheMarks) return false;
+    cacheMarks = next;
+    return true;
+  };
   /** The model a resume event reported, until the resumed snapshot is restored against it. */
   let resumedOn: string | null = null;
   /**
@@ -1393,6 +1448,7 @@ export function register(on: On) {
     compaction: lastCompaction,
     unconfirmed,
     cacheExpired,
+    cacheMarks: [...cacheMarks],
   });
 
   /** Puts a restored snapshot back, over what the environment seeded. */
@@ -1433,6 +1489,9 @@ export function register(on: On) {
     answered = s.answered;
     lastCompaction = s.compaction;
     unconfirmed = s.unconfirmed;
+    // Only a fresher mark than this copy already has: a snapshot saved before
+    // the last response would turn the clock back.
+    if ((currentMark(s.cacheMarks ?? [])?.at ?? 0) > (currentMark(cacheMarks)?.at ?? 0)) cacheMarks = s.cacheMarks ?? [];
     // A resume event this copy saw speaks for the session now; a snapshot
     // saved before it does not.
     if (!resumeSpoke) cacheExpired = s.cacheExpired;
@@ -1996,42 +2055,42 @@ export function register(on: On) {
     if (sessionModel === null) sessionModel = await sessionModelOf($);
     const contextTokens =
       (await contextTokensOf($)) ?? lastUsage?.context ?? null;
-    return {
-      text: statusReport({
-        enabled,
-        surface,
-        provider: settings.provider,
-        providers: settings.providers.map((p) => p.name),
-        parallel: settings.parallel,
-        preferMs: settings.preferMs,
-        staggerMs: settings.staggerMs,
-        wordings: settings.providers.filter((p) => p.wordingName).map((p) => `${p.model} asked with ${p.wordingName}`),
-        unknownWordings: settings.unknownWordings,
-        timeoutMs: settings.timeoutMs,
-        sticky: settings.sticky,
-        ...(overridden.has("sticky") ? {} : { bars: settings.bars }),
-        upgradeMax: settings.upgradeMax,
-        price: settings.priceCheck,
-        ceiling: settings.ceiling,
-        compactOn: settings.compactOn,
-        compaction: lastCompaction,
-        ttl: settings.ttl,
-        cold: cacheExpired,
-        contextTokens,
-        sessionModel,
-        running,
-        offered: settings.offered,
-        excluded: settings.excluded,
-        announce,
-        attempts,
-        spent,
-        plan: settings.plan,
-        planExcluded: settings.planExcluded,
-        planNote: settings.planNote,
-        catalog: catalogLine(settings.catalog.result, settings.catalog.loading),
-        models: modelsLine(settings.models.result, settings.models.adoption, settings.models.state),
-      }),
-    };
+    const cacheLines = cacheReport(cacheMarks, Date.now());
+    const report = statusReport({
+      enabled,
+      surface,
+      provider: settings.provider,
+      providers: settings.providers.map((p) => p.name),
+      parallel: settings.parallel,
+      preferMs: settings.preferMs,
+      staggerMs: settings.staggerMs,
+      wordings: settings.providers.filter((p) => p.wordingName).map((p) => `${p.model} asked with ${p.wordingName}`),
+      unknownWordings: settings.unknownWordings,
+      timeoutMs: settings.timeoutMs,
+      sticky: settings.sticky,
+      ...(overridden.has("sticky") ? {} : { bars: settings.bars }),
+      upgradeMax: settings.upgradeMax,
+      price: settings.priceCheck,
+      ceiling: settings.ceiling,
+      compactOn: settings.compactOn,
+      compaction: lastCompaction,
+      ttl: settings.ttl,
+      cold: cacheExpired,
+      contextTokens,
+      sessionModel,
+      running,
+      offered: settings.offered,
+      excluded: settings.excluded,
+      announce,
+      attempts,
+      spent,
+      plan: settings.plan,
+      planExcluded: settings.planExcluded,
+      planNote: settings.planNote,
+      catalog: catalogLine(settings.catalog.result, settings.catalog.loading),
+      models: modelsLine(settings.models.result, settings.models.adoption, settings.models.state),
+    });
+    return { text: cacheLines.length > 0 ? `${report}\n  prompt cache: ${cacheLines.join(", ")}` : report };
   });
 
   on("turn.start", async ($, e, next) => {
@@ -2351,6 +2410,8 @@ export function register(on: On) {
   // sees its past replies open with the line; that is the price of a marker
   // that reaches a surface which draws neither render sites nor ui.log.
   on("turn.step", async function* ($, e, next) {
+    // A cache's lifetime counts from the request's start, not its answer's end.
+    const sentAt = Date.now();
     settings = await seedSettings($, settings);
 
     // A turn a newer copy claimed is that copy's to route and announce.
@@ -2396,6 +2457,10 @@ export function register(on: On) {
             cacheExpired = false;
             answered = true;
             unconfirmed = null;
+            if (noteCacheAt(sentAt, chunk.usage)) {
+              if (tickerDue()) cacheTicker = tickEverySecond($, cacheWarm, tickerStopped);
+              redraw($);
+            }
             const warm = warmDecision(u.model, e.effort);
             if (warm !== null) {
               running = warm;
@@ -2658,6 +2723,10 @@ export function register(on: On) {
             cacheExpired = false;
             answered = true;
             unconfirmed = null;
+            if (noteCacheAt(sentAt, chunk.usage)) {
+              if (tickerDue()) cacheTicker = tickEverySecond($, cacheWarm, tickerStopped);
+              redraw($);
+            }
             const warm = warmDecision(usage.model, e.effort);
             const unrouted = attempt === undefined || !("decision" in attempt);
             // A response that names its model ends any guess from an alias,
@@ -2874,7 +2943,24 @@ export function register(on: On) {
     // The last turn's own outcome: one that went unrouted says so, rather
     // than showing the route of the turn before it.
     const label = enabled && last !== undefined && "skipped" in last ? "jev: not routed" : labelOf(latest, enabled, last?.kind, last?.continued);
-    const modes = withLabel(Array.isArray(e.props?.modes) ? e.props.modes : [], label);
+    const routed = withLabel(Array.isArray(e.props?.modes) ? e.props.modes : [], label);
+    const modes = withCacheLabel(routed, settings?.cacheTimer === false ? null : cacheLabel(cacheMarks, Date.now()));
+    if (tickerDue()) cacheTicker = tickEverySecond($, cacheWarm, tickerStopped);
     return next({ ...e, props: { ...e.props, modes } });
+  });
+
+  // Where a surface draws no footer (the mobile apps, VS Code), the countdown
+  // is a dim row above the prompt instead; the footer's surfaces pass.
+  on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
+    if (inert || settings?.cacheTimer === false || e.surface === "terminal" || e.surface === "desktop" || e.props.hasSurvey)
+      return next(e);
+    const now = Date.now();
+    const mark = currentMark(cacheMarks);
+    const text = cacheLabel(cacheMarks, now);
+    if (mark === null || text === null) return next(e);
+    if (tickerDue()) cacheTicker = tickEverySecond($, cacheWarm, tickerStopped);
+    const { Text } = $.ui.resolve(e);
+    const model = mark.model.replace(/^claude-/, "").replace(/-\d{8}$/, "");
+    return Text({ dimColor: true, children: [`${text} · ${model}`] });
   });
 }

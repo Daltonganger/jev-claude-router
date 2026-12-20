@@ -16,6 +16,7 @@
  */
 
 import type { Compaction } from "./compactor.ts";
+import { marksOf, type CacheMark } from "./cachetimer.ts";
 import { EFFORTS, MODEL_ID, TIERS, type Ceiling, type Decision } from "./policy.ts";
 import { tierOfModel } from "./pricing.ts";
 
@@ -102,6 +103,11 @@ export type State = {
   unconfirmed: { was: Decision | null } | null;
   /** The engine said the resumed session's cache expired, and no response has written it since. */
   cacheExpired: boolean;
+  /**
+   * When each model's prompt cache was last read or written, for the countdown.
+   * `undefined` only from `unpack` on a snapshot from before this field existed.
+   */
+  cacheMarks?: CacheMark[];
   /** When the snapshot was written; only from `unpack`, since `pack` stamps its own. */
   savedAt?: number;
 };
@@ -163,6 +169,7 @@ export function pack(state: State): Packed {
     compaction: state.compaction,
     unconfirmed: state.unconfirmed,
     cacheExpired: state.cacheExpired,
+    cacheMarks: [...(state.cacheMarks ?? [])],
   };
 }
 
@@ -348,6 +355,7 @@ export function unpack(raw: unknown): State | null {
         ? { was: raw.unconfirmed.was as Decision | null }
         : null,
     cacheExpired: raw.cacheExpired === true,
+    cacheMarks: marksOf(raw.cacheMarks),
     ...(typeof raw.savedAt === "number" && Number.isFinite(raw.savedAt) ? { savedAt: raw.savedAt } : {}),
   };
 }

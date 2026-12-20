@@ -57,6 +57,15 @@ describe("persist", () => {
     assert.deepEqual(back.replyAgents, ["agent-1"]);
   });
 
+  test("the prompt cache's marks come back; a snapshot from before them has none", () => {
+    const a: Attempt = { prompt: "x", ms: 1, decision };
+    const marks = [{ model: "claude-opus-5-5", at: 1_797_000_000_000, ttl: "1h" as const }];
+    assert.deepEqual(roundTrip({ ...stateWith(a), cacheMarks: marks })!.cacheMarks, marks);
+    const old = JSON.parse(JSON.stringify(pack(stateWith(a))));
+    delete old.cacheMarks;
+    assert.deepEqual(unpack(old)!.cacheMarks, []);
+  });
+
   test("one attempt shared by the history, the reply and the agent map stays one object", () => {
     const shared: Attempt = { prompt: "review it", ms: 1, kind: "agent", decision };
     const packed = pack(stateWith(shared));

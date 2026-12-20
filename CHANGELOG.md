@@ -12,6 +12,14 @@
 
 ### Features
 
+- **A live countdown of the prompt cache.** The footer shows how long the
+  cache of the model that answered last stays warm (`cache 59:41`), counting
+  down each second, then `cache cold`. The lifetime is what each response
+  reports it wrote, five minutes or an hour; a read renews it. Where a
+  surface draws no footer, it is a dim row above the prompt. `/jev` lists
+  every model's cache. The marks are kept with the session, so a reload
+  keeps counting. `JEV_ROUTER_CACHE_TIMER=0` turns it off.
+
 - **Gemini Decision 2 through OpenCode Go.** A new route, `opencodego`,
   asks `gemini-decision-2` on OpenCode Go's System One endpoint
   (`https://opencode.ai/inference/go/systemone/v1/systemone`) with

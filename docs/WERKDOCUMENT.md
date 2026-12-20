@@ -509,6 +509,12 @@ Microsoft (eigen tekst van de router) goed van fout scheidt, dus `bars` in `cata
   43%, p ≈ 0,003). Dit is gevonden door 40 combinaties van model, tekst en balk te bekijken, dus het geldt pas als
   het op een derde, nieuwe set standhoudt. Eén configuratie toetsen: Microsoft, `sonnet-wider`, balk 0,85.
 
+**vLLM verhuisd (2026-12-19).** Sinds 2026-12-16 staat de gratis API van vLLM Semantic Router op
+`app.vllm-sr.ai`; `decision.vllm-sr.ai` bestaat niet meer (NXDOMAIN), en daarom faalde elke vLLM-vraag met een 502 van
+de proxy. De route en `bench:run` gebruiken nu het nieuwe adres. `vllm-sr/d3-turbo` is daar een alias van d3-ultra, dus
+de meting hieronder geldt nu voor d3-ultra (`vllm:vllm-sr/d3-ultra`). De eerste beslisser is Gemini Decision 2 via
+OpenCode Go (`opencodego`); die meet je met `opencodego:gemini-decision-2`.
+
 **d3-turbo meten (open, 2026-10-25).** d3-turbo is in de eigen opstelling de eerste beslisser, maar nog niet op de
 gelabelde sets gemeten, en heeft dus geen balk. `bench:run` kan hem nu vragen (`vllm:vllm-sr/d3-turbo`). Proef op de
 12 voorbeeldvragen (alleen om de route te controleren): 10 van 12 exact, twee keer sonnet waar haiku het label was;

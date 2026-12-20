@@ -10,7 +10,29 @@
 
 ## Unreleased
 
+### Features
+
+- **Gemini Decision 2 through OpenCode Go.** A new route, `opencodego`,
+  asks `gemini-decision-2` on OpenCode Go's System One endpoint
+  (`https://opencode.ai/inference/go/systemone/v1/systemone`) with
+  `OPENCODE_API_KEY`. Name it in `JEV_ROUTER_PROVIDER`, e.g.
+  `opencodego,openrouter` to keep Jev as the backup; like the other
+  OpenCode route, the key alone never chooses it. `OPENCODEGO_MODEL` names
+  another of Go's decision models. Its answers are read for their
+  probabilities. `npm run check-jev` now reads every route's settings, not
+  only TypeSafe's and the gateway's.
+
+- **`opencodego:<model>` in `bench:run`**, with `OPENCODE_API_KEY`, to
+  measure OpenCode Go's decision models on your own prompts.
+
 ### Fixes
+
+- **vLLM Semantic Router on its new address.** The free decision API moved
+  to `https://app.vllm-sr.ai/v1/systemone` on 2026-12-16;
+  `decision.vllm-sr.ai` no longer resolves, so every vLLM question failed.
+  The `vllm` route and `vllm:<model>` in `bench:run` now use the new host.
+  `vllm-sr/d3-turbo` is answered by d3-ultra there. A free key comes from
+  `https://app.vllm-sr.ai/keys`; free keys are for research and evaluation.
 
 - **Model updates without an Anthropic API key.** The catalog's `defaults`
   selects each tier's model at session start, including on Pro and Max.

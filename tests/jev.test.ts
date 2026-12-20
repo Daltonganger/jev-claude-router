@@ -794,12 +794,15 @@ describe("askJevRace: every provider at once, the first named preferred", () => 
 });
 
 describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25)", () => {
-  const vllm: ProviderOk = { ok: true, name: "vllm", endpoint: "https://decision.vllm-sr.ai/v1/systemone", model: "vllm-sr/d3-ultra", apiKey: "k1" };
+  const vllm: ProviderOk = { ok: true, name: "vllm", endpoint: "https://app.vllm-sr.ai/v1/systemone", model: "vllm-sr/d3-ultra", apiKey: "k1" };
   const openrouter: ProviderOk = { ok: true, name: "openrouter", endpoint: "https://openrouter.ai/api/v1/systemone", model: "typesafe/jev-1.14", apiKey: "k2" };
   const laya: ProviderOk = { ok: true, name: "laya", endpoint: "https://nas.lan/v1/systemone", model: "laya", apiKey: "" };
   const answer = answered({ answers: { tier: { type: "choice", choice: "opus" } } });
   const down: HttpResponseLike = { ok: false, status: 503, text: "" };
-  const base = { state: "refactor the parser", offered: TIERS, timeoutMs: 1500 };
+  // A fixed clock: waits here are the fake timers' alone. The real clock moves a
+  // millisecond now and then on a busy runner, which turned the 1500ms budget
+  // into 1499 and a start of 0 into 1.
+  const base = { state: "refactor the parser", offered: TIERS, timeoutMs: 1500, now: () => 0 };
   const tick = () => new Promise((r) => setTimeout(r, 0));
   function later<T>() {
     let resolve!: (v: T) => void;
@@ -832,14 +835,14 @@ describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25
     const first = later<HttpResponseLike>();
     const result = askJevRace({ ...base, staggerMs: 400, sleep: t.sleep, providers: [vllm, openrouter], fetch: async (url: string) => (urls.push(url), first.promise) });
     await tick();
-    assert.deepEqual(hosts(urls), ["decision.vllm-sr.ai"], "the reserve waits");
+    assert.deepEqual(hosts(urls), ["app.vllm-sr.ai"], "the reserve waits");
     first.resolve(answer);
     const r = await result;
     assert.ok(r.ok);
     assert.equal(r.via, "vllm");
     t.fire(400);
     await tick();
-    assert.deepEqual(hosts(urls), ["decision.vllm-sr.ai"], "and is never asked once an answer is taken");
+    assert.deepEqual(hosts(urls), ["app.vllm-sr.ai"], "and is never asked once an answer is taken");
     assert.deepEqual(r.tries?.map((x) => [x.name, x.outcome]), [["vllm", "won"], ["openrouter", "not asked"]]);
   });
 
@@ -856,7 +859,7 @@ describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25
     await tick();
     t.fire(400);
     await tick();
-    assert.deepEqual(hosts(urls), ["decision.vllm-sr.ai", "openrouter.ai"]);
+    assert.deepEqual(hosts(urls), ["app.vllm-sr.ai", "openrouter.ai"]);
     t.fire(DEFAULT_PREFER_MS);
     const r = await result;
     assert.ok(r.ok);

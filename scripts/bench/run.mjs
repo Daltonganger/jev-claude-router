@@ -10,8 +10,10 @@
  *   node --experimental-strip-types scripts/bench/run.mjs --catalog     # the decision models on offer; needs no key
  *
  * Options:
- *   vllm:<model>               in --models: vLLM Semantic Router (https://decision.vllm-sr.ai, key VLLM_SR_API_KEY),
+ *   vllm:<model>               in --models: vLLM Semantic Router (https://app.vllm-sr.ai, key VLLM_SR_API_KEY),
  *                               e.g. vllm:vllm-sr/d3-ultra. Read for its probabilities, as the router reads it.
+ *   opencodego:<model>         in --models: OpenCode Go's System One endpoint (key OPENCODE_API_KEY),
+ *                               e.g. opencodego:gemini-decision-2. Read for its probabilities, as the router reads it.
  *   laya:<model>               in --models: your own Laya server instead of OpenRouter, e.g. laya:multilingual.
  *                               The address is LAYA_BASE_URL (or --laya-url), the key LAYA_API_KEY (none if the
  *                               server asks for none). Its confidence is read from x_jev_confidence.
@@ -75,18 +77,21 @@ export function wordingOf(raw, name = "wording") {
 }
 
 /** vLLM Semantic Router's decision endpoint, as the router asks it (provider.ts). */
-export const VLLM_BASE = "https://decision.vllm-sr.ai";
+export const VLLM_BASE = "https://app.vllm-sr.ai";
 
-/** `laya:multilingual` is a model on your Laya server, `vllm:vllm-sr/d3-ultra` one on vLLM Semantic Router; anything else is an OpenRouter model id. */
+/** OpenCode Go's System One endpoint, as the router asks it (provider.ts), less the `/v1/systemone` ask() adds. */
+export const OPENCODEGO_BASE = "https://opencode.ai/inference/go/systemone";
+
+/** `laya:multilingual` is a model on your Laya server, `vllm:vllm-sr/d3-ultra` one on vLLM Semantic Router, `opencodego:gemini-decision-2` one on OpenCode Go; anything else is an OpenRouter model id. */
 export function specOf(spec) {
-  const m = /^(laya|vllm):(.+)$/.exec(spec);
+  const m = /^(laya|vllm|opencodego):(.+)$/.exec(spec);
   return m ? { route: m[1], model: m[2] } : { route: "openrouter", model: spec };
 }
 
 /** One question to one model. Resolves to a row; never throws. */
 export async function ask({ base, api, key, model, prompt, offered = TIERS, route = "openrouter", wording, fetchImpl = fetch }) {
   const laya = route === "laya";
-  const path = laya || route === "vllm" ? "/v1/systemone" : api === "systemone" ? "/api/v1/systemone" : "/api/alpha/decisions";
+  const path = laya || route === "vllm" || route === "opencodego" ? "/v1/systemone" : api === "systemone" ? "/api/v1/systemone" : "/api/alpha/decisions";
   const body = { ...requestBodyOf(stateOf(prompt), offered, "prompt", wording), model };
   const started = performance.now();
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -162,7 +167,7 @@ async function pool(items, size, fn) {
 }
 
 /** Runs every model over every case. Returns { rows: { model: row[] }, summaries, agreement }. */
-export async function run({ cases, models, base, api, key, layaBase, layaKey = "", vllmKey = "", concurrency = 4, layaConcurrency = 1, confidence = "probabilities", offered = TIERS, wordings = [], fetchImpl }) {
+export async function run({ cases, models, base, api, key, layaBase, layaKey = "", vllmKey = "", opencodegoKey = "", concurrency = 4, layaConcurrency = 1, confidence = "probabilities", offered = TIERS, wordings = [], fetchImpl }) {
   const rows = {};
   // The built-in wording first, then each other; a model asked with several is listed once per wording.
   const variants = [undefined, ...wordings];
@@ -176,6 +181,8 @@ export async function run({ cases, models, base, api, key, layaBase, layaKey = "
             ? await ask({ base: layaBase, api, key: layaKey, model, prompt: c.prompt, offered, route, wording, fetchImpl })
             : route === "vllm"
               ? await ask({ base: VLLM_BASE, api, key: vllmKey, model, prompt: c.prompt, offered, route, wording, fetchImpl })
+              : route === "opencodego"
+                ? await ask({ base: OPENCODEGO_BASE, api, key: opencodegoKey, model, prompt: c.prompt, offered, route, wording, fetchImpl })
               : await ask({ base, api, key, model, prompt: c.prompt, offered, wording, fetchImpl });
         return { id: c.id, label: c.tier, ...r, confidence: confidence === "router" ? r.confidence : r.confidenceP };
       });
@@ -260,6 +267,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error("vllm:<model> needs VLLM_SR_API_KEY");
     process.exit(2);
   }
+  const opencodegoKey = (process.env.OPENCODE_API_KEY ?? "").trim();
+  if (wanted.some((m) => specOf(m).route === "opencodego") && !opencodegoKey) {
+    console.error("opencodego:<model> needs OPENCODE_API_KEY");
+    process.exit(2);
+  }
   if (wanted.some((m) => specOf(m).route === "laya") && !layaUrl.ok) {
     console.error(layaUrl.reason.replace("JEV_ROUTER_PROVIDER=laya but ", ""));
     process.exit(2);
@@ -289,7 +301,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   if (wordings.length > 0) console.log(`Wording: the router's own, then ${wordings.map((w) => w.name).join(", ")}. Choose on one set of prompts and confirm on another.\n`);
   const mode = arg("confidence", "probabilities");
-  const result = await run({ cases, models, base, api: arg("api", "decisions"), key, layaBase: layaUrl.ok ? layaUrl.base : undefined, layaKey, vllmKey, concurrency: Number(arg("concurrency", "4")), layaConcurrency: Number(arg("laya-concurrency", "1")), confidence: mode, offered, wordings });
+  const result = await run({ cases, models, base, api: arg("api", "decisions"), key, layaBase: layaUrl.ok ? layaUrl.base : undefined, layaKey, vllmKey, opencodegoKey, concurrency: Number(arg("concurrency", "4")), layaConcurrency: Number(arg("laya-concurrency", "1")), confidence: mode, offered, wordings });
   console.log(`${cases.length} labelled prompts, ${models.length} models offered ${offered.join(", ")}, confidence read from ${mode === "router" ? "what the router reads" : "the probabilities"}\n`);
   console.log(table(result.summaries));
   for (const [model, rows] of Object.entries(result.rows)) {

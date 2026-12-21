@@ -4740,6 +4740,74 @@ describe("register: the prompt cache countdown", () => {
       Date.now = realNow;
     }
   });
+
+  test("nested cache_creation sets 5m TTL and reply summary includes cache expiry line", async () => {
+    const start = new Date(2026, 11, 21, 15, 20, 0).getTime();
+    let now = start;
+    Date.now = () => now;
+    try {
+      const kit = load();
+      await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
+      await kit.hooks.get("turn.start")!(kit.$, { text: "check cache", turnId: "s1" }, async (e: unknown) => e);
+      const chunks = await collect(
+        kit.hooks.get("turn.step")!(kit.$, { turnId: "s1", index: 0 }, async function* () {
+          yield { kind: "text", index: 0, text: "Done." };
+          yield {
+            kind: "stop",
+            stopReason: "end_turn",
+            usage: {
+              model: "claude-opus-5-5",
+              input_tokens: 10,
+              output_tokens: 50,
+              cache_read_input_tokens: 1000,
+              cache_creation_input_tokens: 200,
+              cache_creation: { ephemeral_5m_input_tokens: 200, ephemeral_1h_input_tokens: 0 },
+            },
+          };
+        }),
+      );
+      const summary = chunks.filter((c) => c.kind === "text").map((c) => c.text).join("");
+      assert.match(summary, /cache: opus-5-5 5:00 left \(5m, until 15:25\)/);
+      const report = await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" }, async (e: unknown) => e);
+      assert.match(report.text, /prompt cache: opus-5-5 5:00 left \(5m\)/);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("AbovePrompt renders on desktop and skips on terminal or survey", async () => {
+    let now = 1_797_000_000_000;
+    Date.now = () => now;
+    try {
+      const kit = load();
+      await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
+      await turn(kit, "ap1");
+      const $ui = {
+        ...kit.$,
+        ui: { ...kit.$.ui, resolve: () => ({ Text: (props: unknown) => ({ component: "Text", props }) }) },
+      };
+      const pass = async (e: unknown) => ({ passed: e });
+      const desktop = await kit.hooks.get('ui.render:{"component":"AbovePrompt"}')!($ui, { surface: "desktop", props: {} }, pass);
+      assert.deepEqual(desktop, { component: "Text", props: { dimColor: true, children: ["cache 60:00 · opus-5-5"] } });
+      const terminal = await kit.hooks.get('ui.render:{"component":"AbovePrompt"}')!($ui, { surface: "terminal", props: {} }, pass);
+      assert.ok("passed" in terminal);
+      const survey = await kit.hooks.get('ui.render:{"component":"AbovePrompt"}')!($ui, { surface: "desktop", props: { hasSurvey: true } }, pass);
+      assert.ok("passed" in survey);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("JEV_ROUTER_CACHE_TIMER=0 omits the cache line from the reply summary", async () => {
+    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_CACHE_TIMER: "0" });
+    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
+    await kit.hooks.get("turn.start")!(kit.$, { text: "quiet cache", turnId: "q1" }, async (e: unknown) => e);
+    const chunks = await collect(
+      kit.hooks.get("turn.step")!(kit.$, { turnId: "q1", index: 0 }, () => answeredBy("claude-opus-5-5")),
+    );
+    const summary = chunks.filter((c) => c.kind === "text").map((c) => c.text).join("");
+    assert.doesNotMatch(summary, /cache:/);
+  });
 });
 
 describe("register: two processes loaded in the same millisecond (2026-09-29)", () => {

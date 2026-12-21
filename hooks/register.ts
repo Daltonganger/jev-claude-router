@@ -75,7 +75,7 @@ import {
   type Tier,
 } from "./policy.ts";
 import type { CatalogPlan } from "./catalog.ts";
-import { cacheLabel, cacheReport, cacheTimerOn, currentMark, leftMs, noteCache, withCacheLabel, type CacheMark, type CacheUsage } from "./cachetimer.ts";
+import { cacheLabel, cacheReport, cacheSummaryLine, cacheTimerOn, currentMark, leftMs, noteCache, withCacheLabel, withCacheSummary, type CacheMark, type CacheUsage } from "./cachetimer.ts";
 import {
   tierOfModel,
   baseModel,
@@ -2808,8 +2808,12 @@ export function register(on: On) {
           // claimed since.
           (await holdsNow())
         ) {
-          const summary = replySummary(reply);
-          if (summary !== null) {
+          const rawSummary = replySummary(reply);
+          if (rawSummary !== null) {
+            const summary = withCacheSummary(
+              rawSummary,
+              settings?.cacheTimer === false ? null : cacheSummaryLine(cacheMarks, Date.now()),
+            );
             yield {
               kind: "text" as const,
               index: lastIndex + 1,
@@ -2949,10 +2953,11 @@ export function register(on: On) {
     return next({ ...e, props: { ...e.props, modes } });
   });
 
-  // Where a surface draws no footer (the mobile apps, VS Code), the countdown
-  // is a dim row above the prompt instead; the footer's surfaces pass.
+  // Where a surface draws no footer (the desktop app, mobile apps, VS Code,
+  // Orca), the countdown is a dim row above the prompt instead; only the
+  // terminal draws `SessionMode` reliably and passes here.
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
-    if (inert || settings?.cacheTimer === false || e.surface === "terminal" || e.surface === "desktop" || e.props.hasSurvey)
+    if (inert || settings?.cacheTimer === false || e.surface === "terminal" || e.props?.hasSurvey)
       return next(e);
     const now = Date.now();
     const mark = currentMark(cacheMarks);

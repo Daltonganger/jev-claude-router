@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 import {
   cacheLabel,
   cacheReport,
+  cacheSummaryLine,
   cacheTimerOn,
   clockText,
   currentMark,
@@ -12,6 +13,7 @@ import {
   noteCache,
   ttlOfUsage,
   withCacheLabel,
+  withCacheSummary,
   type CacheMark,
 } from "../hooks/cachetimer.ts";
 
@@ -31,6 +33,24 @@ describe("prompt cache countdown", () => {
     // No cache touched: no mark.
     assert.equal(ttlOfUsage({ cache_read_input_tokens: 0 }, "1h", "1h"), null);
     assert.equal(ttlOfUsage({ cache_read_input_tokens: Number.NaN, ephemeral_1h_input_tokens: -3 }, "1h", "1h"), null);
+    // Nested under `cache_creation`, as Claude Code emits in real usage payloads.
+    assert.equal(
+      ttlOfUsage({ cache_creation: { ephemeral_5m_input_tokens: 200, ephemeral_1h_input_tokens: 0 } }, undefined, "1h"),
+      "5m",
+    );
+    assert.equal(
+      ttlOfUsage(
+        { ephemeral_5m_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: 150, ephemeral_1h_input_tokens: 400 } },
+        undefined,
+        "1h",
+      ),
+      "5m",
+    );
+    assert.equal(
+      ttlOfUsage({ cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 400 } }, undefined, "5m"),
+      "1h",
+    );
+    assert.equal(ttlOfUsage({ cache_creation: null, cache_creation_input_tokens: 50 }, "5m", "1h"), "1h");
   });
 
   test("each response sets its model's mark; other warm models stay", () => {
@@ -86,6 +106,22 @@ describe("prompt cache countdown", () => {
     ];
     assert.deepEqual(cacheReport(marks, 6 * MIN), ["opus-5-5 55:00 left (1h)", "haiku-5-5 cold (5m)"]);
     assert.deepEqual(cacheReport([], 0), []);
+  });
+
+  test("the reply summary line shows remaining time and wall-clock expiry", () => {
+    assert.equal(cacheSummaryLine([], 0), null);
+    const start = new Date(2026, 11, 21, 15, 20, 0).getTime();
+    const marks: CacheMark[] = [{ model: "claude-opus-5-5-20261101", at: start, ttl: "1h" }];
+    assert.equal(cacheSummaryLine(marks, start + 19_000), "cache: opus-5-5 59:41 left (1h, until 16:20)");
+    assert.equal(cacheSummaryLine(marks, start + 60 * MIN), "cache: opus-5-5 cold (1h)");
+
+    const block = "```\nopus-5-5 ✓ high · $0.10 · 10k in (90% cached) · 1k out\n```";
+    assert.equal(
+      withCacheSummary(block, "cache: opus-5-5 59:41 left (1h, until 16:20)"),
+      "```\nopus-5-5 ✓ high · $0.10 · 10k in (90% cached) · 1k out\ncache: opus-5-5 59:41 left (1h, until 16:20)\n```",
+    );
+    assert.equal(withCacheSummary(block, null), block);
+    assert.equal(withCacheSummary("plain text", "cache: x"), "plain text");
   });
 
   test("saved marks are checked; old snapshots have none", () => {

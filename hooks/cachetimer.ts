@@ -6,8 +6,9 @@
  * request that last read or wrote it: five minutes or an hour, as the write
  * asked. Each request that hits it starts the time over. The engine reports
  * per response how much was written for which lifetime
- * (`ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`); a response
- * that only read keeps the lifetime its model's cache was last written with.
+ * (`ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`, either at the
+ * top level or nested under `cache_creation`); a response that only read
+ * keeps the lifetime its model's cache was last written with.
  *
  * Pure functions only: register.ts keeps the marks, the clock and the redraw.
  */
@@ -29,6 +30,7 @@ export type CacheUsage = {
   cache_creation_input_tokens?: unknown;
   ephemeral_5m_input_tokens?: unknown;
   ephemeral_1h_input_tokens?: unknown;
+  cache_creation?: unknown;
 };
 
 const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
@@ -41,8 +43,12 @@ const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v 
  * the cache was last written with.
  */
 export function ttlOfUsage(usage: CacheUsage, previous: Ttl | undefined, fallback: Ttl): Ttl | null {
-  const five = count(usage.ephemeral_5m_input_tokens);
-  const hour = count(usage.ephemeral_1h_input_tokens);
+  const nested =
+    typeof usage.cache_creation === "object" && usage.cache_creation !== null
+      ? (usage.cache_creation as { ephemeral_5m_input_tokens?: unknown; ephemeral_1h_input_tokens?: unknown })
+      : undefined;
+  const five = count(usage.ephemeral_5m_input_tokens) || count(nested?.ephemeral_5m_input_tokens);
+  const hour = count(usage.ephemeral_1h_input_tokens) || count(nested?.ephemeral_1h_input_tokens);
   if (five > 0) return "5m";
   if (hour > 0) return "1h";
   if (count(usage.cache_creation_input_tokens) > 0) return fallback;
@@ -121,6 +127,34 @@ export function cacheReport(marks: readonly CacheMark[], now: number): string[] 
     const left = leftMs(m, now);
     return `${shortModel(m.model)} ${left > 0 ? `${clockText(left)} left` : "cold"} (${m.ttl})`;
   });
+}
+
+/** Local wall-clock `HH:MM` for a timestamp, so a static reply stays readable later. */
+function wallClock(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * A single cache line for the reply summary block, which reaches every surface
+ * including ones that draw neither `SessionMode` nor `AbovePrompt`.
+ * E.g. `cache: opus-5-5 59:41 left (1h, until 16:26)` or `cache: opus-5-5 cold (1h)`.
+ */
+export function cacheSummaryLine(marks: readonly CacheMark[], now: number): string | null {
+  const mark = currentMark(marks);
+  if (mark === null) return null;
+  const left = leftMs(mark, now);
+  const model = shortModel(mark.model);
+  if (left <= 0) return `cache: ${model} cold (${mark.ttl})`;
+  return `cache: ${model} ${clockText(left)} left (${mark.ttl}, until ${wallClock(mark.at + TTL_MS[mark.ttl])})`;
+}
+
+/** Inserts `line` as the last row inside a fenced `replySummary` block. */
+export function withCacheSummary(summary: string, line: string | null): string {
+  if (line === null) return summary;
+  const end = summary.lastIndexOf("\n```");
+  if (end === -1) return summary;
+  return `${summary.slice(0, end)}\n${line}${summary.slice(end)}`;
 }
 
 /** Saved marks that are well formed, or none. */

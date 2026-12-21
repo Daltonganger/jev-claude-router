@@ -67,7 +67,7 @@ const goodProvider: ProviderResult = {
 
 const noProvider: ProviderResult = {
   ok: false,
-  reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set",
+  reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set",
 };
 
 const base: Status = {
@@ -116,7 +116,7 @@ describe("status report", () => {
   });
 
   test("a missing key is stated loudly, not implied", () => {
-    assert.match(statusReport({ ...base, provider: noProvider }), /NOT SET UP — no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set/);
+    assert.match(statusReport({ ...base, provider: noProvider }), /NOT SET UP — no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set/);
   });
 
   test("routing off says how to turn it back on", () => {
@@ -1808,7 +1808,7 @@ describe("status: a provider's spelling of the model asked is the model asked (2
 describe("attemptOf holds each decider to its own bar (2026-10-21)", () => {
   const onSonnet = { tier: "sonnet", model: "claude-sonnet-5-5", effort: "medium", confidence: 0.9 } as const;
   /** An answer from `model` that wants opus with probability `p` among the three tiers on offer. */
-  const answerFrom = (model: string, via: "openrouter" | "laya", p: number) => ({
+  const answerFrom = (model: string, via: "openrouter" | "router", p: number) => ({
     ok: true as const,
     ms: 5,
     via,
@@ -1836,7 +1836,7 @@ describe("attemptOf holds each decider to its own bar (2026-10-21)", () => {
     const other = attemptOf("implement it", jev, offered, { sticky: 0.75, bars: { "microsoft-decision-1": 0.5 }, running: onSonnet });
     assert.ok("decision" in other);
     assert.equal(other.decision.tier, "sonnet");
-    const failed = attemptOf("implement it", { ok: false, reason: "timed out", ms: 1 }, offered, { sticky: 0.75, bars: { laya: 0.1 }, running: onSonnet });
+    const failed = attemptOf("implement it", { ok: false, reason: "timed out", ms: 1 }, offered, { sticky: 0.75, bars: { router: 0.1 }, running: onSonnet });
     assert.ok("skipped" in failed);
     assert.match(failed.skipped, /timed out/);
   });

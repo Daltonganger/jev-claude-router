@@ -484,32 +484,32 @@ All settings go in the `env` block of `~/.claude/settings.json`.
 | `OPENCODEGO_MODEL` | `gemini-decision-2` | The decision model for `JEV_ROUTER_PROVIDER=opencodego`: OpenCode Go's System One endpoint (`https://opencode.ai/inference/go/systemone/v1/systemone`), asked with `OPENCODE_API_KEY` (your personal or service-account key; the subscription must be Go, Go Plus or Go Teams). The default is Google's Gemini Decision 2; others on Go are `gemini-decision-1`, `gpt-6-luna-decision`, `jev-1.16` and `jev-1.14` (`https://opencode.ai/inference/go/v1/models` lists them). Decision models count against Go's own decision allowance. For Decision 2 first and Jev on OpenRouter as the backup: `JEV_ROUTER_PROVIDER=opencodego,openrouter`. A model that is not Jev is read for its probabilities, and named on the route line (`gemini-decision-2 91%`). Not benchmarked here yet. |
 | `OPENCODE_API_KEY` | | OpenCode key, for `JEV_ROUTER_PROVIDER=opencode` (Console) and `opencodego` (Go, see `OPENCODEGO_MODEL`). The Console route also needs `JEV_ROUTER_JEV_MODEL`: the router does not know its id for Jev. |
 | `JEV_ROUTER_API` | `systemone` | `decisions` makes the `openrouter` route use OpenRouter's Decisions API (`/api/alpha/decisions`) instead of its System One endpoint. Same questions and answers, and it also serves the other decision models in OpenRouter's catalog: name one in `JEV_ROUTER_JEV_MODEL` (`npm run bench:run -- --catalog` lists them). A model that is not Jev is read for its probabilities only, and named on the route line (`pplx-decider-v1.2 96%`). The API is alpha. |
-| `LAYA_BASE_URL` | | Your own Laya server, e.g. `https://nas.lan:8443`. https only, any host, no login in the URL; a trailing `/v1/systemone` is dropped. Setting it alone makes Laya the provider. |
-| `LAYA_MODEL` | `laya` | The model on your Laya server, e.g. `multilingual`. Use this rather than `JEV_ROUTER_JEV_MODEL` when Laya is one of several providers: that one reaches them all. |
-| `LAYA_API_KEY` | | Sent to the Laya server and nowhere else; leave unset for a server that asks for none. |
-| `JEV_ROUTER_PROVIDER` | vLLM if its key is set, else TypeSafe if its key is set, else Laya if `LAYA_BASE_URL` is set, else the gateway | One of `typesafe` (or `direct`), `gateway` (or `vercel`), `openrouter`, `commandcode`, `opencode`, `opencodego` (or `opencode-go`), `laya`, `vllm`, or a list, e.g. `laya,openrouter`: asked at once, the first named preferred (see `JEV_ROUTER_PARALLEL`). A named route without its key or URL is an error. OpenRouter, Command Code and OpenCode (Console and Go) are never chosen by their key alone, since those keys are used for other things; anything unrecognised chooses by the keys set. |
+| `ROUTER_BASE_URL` | | Your own 2631-router server, e.g. `https://router.example:8443`. https only, any host, no login in the URL; a trailing `/v1/systemone` is dropped. Setting it alone makes `router` the provider. |
+| `ROUTER_MODEL` | `router` | The model on your 2631-router server. Use this rather than `JEV_ROUTER_JEV_MODEL` when `router` is one of several providers: that one reaches them all. |
+| `ROUTER_API_KEY` | | Sent to the 2631-router server and nowhere else; leave unset for a server that asks for none. |
+| `JEV_ROUTER_PROVIDER` | vLLM if its key is set, else TypeSafe if its key is set, else `router` if `ROUTER_BASE_URL` is set, else the gateway | One of `typesafe` (or `direct`), `gateway` (or `vercel`), `openrouter`, `commandcode`, `opencode`, `opencodego` (or `opencode-go`), `router` (or `2631-router`, `2631`), `vllm`, or a list, e.g. `router,openrouter`: asked at once, the first named preferred (see `JEV_ROUTER_PARALLEL`). A named route without its key or URL is an error. OpenRouter, Command Code and OpenCode (Console and Go) are never chosen by their key alone, since those keys are used for other things; anything unrecognised chooses by the keys set. |
 | `TYPESAFE_BASE_URL` | `https://api.typesafe.ai` | Must be https. Only `*.typesafe.ai` is accepted unless `JEV_ROUTER_ALLOW_CUSTOM_BASE=1`. A trailing `/v1/systemone` is dropped, since the router adds it. |
 | `JEV_ROUTER_ALLOW_CUSTOM_BASE` | off | `1` lets `TYPESAFE_BASE_URL` name any https host. That host receives your key and prompts, so set both only in your own `~/.claude/settings.json`, and check that a project's settings do not set them. |
-| `JEV_ROUTER_JEV_MODEL` | per route | Pin the model id (e.g. `jev-1.13.0` on TypeSafe direct) so confidences stay stable across releases. Defaults: `jev-latest` on TypeSafe, `typesafe/jev-1.14` on OpenRouter, `typesafe/jev-1.14.0` on Command Code, `laya` for Laya. The gateway serves its own. |
+| `JEV_ROUTER_JEV_MODEL` | per route | Pin the model id (e.g. `jev-1.13.0` on TypeSafe direct) so confidences stay stable across releases. Defaults: `jev-latest` on TypeSafe, `typesafe/jev-1.14` on OpenRouter, `typesafe/jev-1.14.0` on Command Code, `router` for `router`. The gateway serves its own. |
 | `JEV_ROUTER_TIMEOUT_MS` | `1500` | How long a turn waits for Jev, in milliseconds. At least 100 (anything less is taken for a mistake and the default used), at most 8000. |
 | `JEV_ROUTER_PARALLEL` | on | With several providers in `JEV_ROUTER_PROVIDER`, ask them all at once, each with the whole budget, and take the first in list order that answers. A slow first provider then no longer spends the others' time and leaves the turn unrouted. Each provider asked is billed for its question (about $0.00003). `0` asks them one after another, the next only when one fails at once, sharing one budget, as before. |
 | `JEV_ROUTER_PREFER_MS` | `300` | How long an answer from a later provider waits for an earlier one still asking, before it is taken: the list is a preference, not only a fallback. `0` takes whichever answers first. |
 | `JEV_ROUTER_STAGGER_MS` | `0` | With several providers asked at once: how long each later provider waits for the ones before it to answer before it is asked too (the second after this long, the third after twice). A provider whose predecessors all failed is asked at once, and one not asked yet when an answer is taken is never asked, so a fast first provider costs one request instead of one per provider. All share one budget. `0` asks them all together. Set it from the answer times `/jev stats` shows per provider. |
 | `JEV_ROUTER_LEDGER` | on | Keep a record of each routed turn in the plugin store (30 days, at most 1,500 turns) for `/jev stats` and `/jev right`/`wrong`. `0` keeps none. |
 
-**Laya, and a fallback.** Laya is a Jev-compatible model you run yourself. Its own
-`confidence` is a different quantity from Jev's (one minus the normalised entropy), so
-the router reads the `x_jev_confidence` it also sends, which is on Jev's scale, and
-never `confidence`; with neither it derives the number from the probabilities. The
-route line names it (`Laya 85%`), so that a number from one model is not read as the
-other's. A server with a self-signed certificate needs `NODE_EXTRA_CA_CERTS` pointing
-at its certificate, and a model on a NAS may need a longer `JEV_ROUTER_TIMEOUT_MS`
-(at most 8000). With a list in `JEV_ROUTER_PROVIDER` the providers share the one
+**2631-router, and a fallback.** The `router` route (aliases `2631-router`, `2631`)
+talks to your own System One-compatible server at `ROUTER_BASE_URL`, sending
+`ROUTER_API_KEY` only there (or no `authorization` header when unset). Because its
+backend model's own `confidence` is not guaranteed to share Jev's scale, both tier
+and effort confidences are derived from `probabilities`. The route line names it
+(`2631-router 90%`), so a number from one model is not read as another's. A server
+with a self-signed certificate needs `NODE_EXTRA_CA_CERTS` pointing at its
+certificate. With a list in `JEV_ROUTER_PROVIDER` the providers share the one
 budget: when the first fails at once (a refused connection, an HTTP error) the next is
 asked with the time left; when it times out the budget is spent and the turn goes
-unrouted. The thresholds below were tuned on Jev; they are used unchanged for Laya
-until they are measured on it. Compaction by Jev stays on TypeSafe direct, whatever
-else is listed.
+unrouted. The thresholds below were tuned on Jev; they are used unchanged for
+`2631-router` until measured on it. Compaction by Jev stays on TypeSafe direct,
+whatever else is listed.
 
 **Comparing decision models.** `scripts/bench` measures which model routes best on your
 own prompts: `npm run bench:extract` pulls the prompts you typed out of Claude Code's
@@ -519,7 +519,7 @@ asks you for the tier each needs (1 haiku … 4 fable), and
 vLLM Semantic Router is a route of its own: `vllm:vllm-sr/d3-ultra` in `--models`, with
 `VLLM_SR_API_KEY` set, read for its probabilities as the router reads it. So is OpenCode Go:
 `opencodego:gemini-decision-2`, with `OPENCODE_API_KEY` set.
-(add `laya:<model>`, e.g. `laya:multilingual`, to ask your own Laya server too: its address is `LAYA_BASE_URL`, its key `LAYA_API_KEY`, and `--laya-catalog` lists its models)
+(add `router:<model>`, e.g. `router:default`, to ask your own 2631-router server too: its address is `ROUTER_BASE_URL`, its key `ROUTER_API_KEY`, and `--router-catalog` lists its models)
 asks each model the router's own questions (`--tiers` limits the tiers on offer to the ones you really have: with Fable off, leave it out, or the models are asked to pick a tier you would never get) and prints, per model: how often it picks
 your tier, how often too low or too high, its calibration, how many answers clear the
 75% bar and how right those are, latency, and cost per thousand decisions, then your
@@ -547,7 +547,7 @@ flattered by them, so choose on one set and confirm on another that shares nothi
 | --- | --- | --- |
 | `JEV_ROUTER_STICKY` | on | `0` removes the confidence bar. |
 | `JEV_ROUTER_STICKY_CONFIDENCE` | `0.75` | The confidence bar: `0.6`, `60` or `60%`. |
-| `JEV_ROUTER_DECIDER_BARS` | | A bar for particular decision models, in place of the one above: `microsoft-decision-1=0.5,laya=60%`. A key is a full model id, the id after its `/`, or a route name. For a model whose confidence is not Jev's (`bench:bars` shows where one would help), and `catalog.json` can recommend one for everyone (`bars`). A bar you set for every decider yourself keeps the catalog's out; one you name for a model is always yours; `/jev sticky` overrides all. |
+| `JEV_ROUTER_DECIDER_BARS` | | A bar for particular decision models, in place of the one above: `microsoft-decision-1=0.5,router=60%`. A key is a full model id, the id after its `/`, or a route name. For a model whose confidence is not Jev's (`bench:bars` shows where one would help), and `catalog.json` can recommend one for everyone (`bars`). A bar you set for every decider yourself keeps the catalog's out; one you name for a model is always yours; `/jev sticky` overrides all. |
 | `JEV_ROUTER_WORDING` | | Other wording of the tier question for particular decision models: `microsoft-decision-1=sonnet-wider`. A key is a full model id, the id after its `/`, or a route name, as for the bars; a name is `sonnet-wider` (shipped, from `scripts/bench/criteria/`) or one the catalog adds (`wordings`, and `deciderWordings` to assign them for everyone). Yours win over the catalog's for the same key. A bar measured with one wording does not hold for another, so set the model's bar with it. `/jev` shows which model is asked with which. |
 | `JEV_ROUTER_PRICE_CHECK` | on | `0` turns both price checks off. |
 | `JEV_ROUTER_UPGRADE_MAX` | `1` | Dollars an upgrade may cost over staying (a plain number, `$` allowed), or `off`. |

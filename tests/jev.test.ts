@@ -47,7 +47,7 @@ const typeafeProvider: ProviderResult = {
 
 const noKeyProvider: ProviderResult = {
   ok: false,
-  reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set",
+  reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set",
 };
 
 const base = {
@@ -120,7 +120,7 @@ describe("jev", () => {
     assert.equal(called, false);
     assert.match(
       got.ok === false ? got.reason : "",
-      /no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set/,
+      /no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set/,
     );
   });
 
@@ -526,8 +526,8 @@ describe("shortError: a NEL between Bearer and a token does not hide it (2026-09
   });
 });
 
-describe("a Laya server and a chain of providers", () => {
-  const laya: ProviderOk = { ok: true, name: "laya", endpoint: "https://nas.lan/v1/systemone", model: "laya", apiKey: "" };
+describe("a 2631-router server and a chain of providers", () => {
+  const router: ProviderOk = { ok: true, name: "router", endpoint: "https://router.example/v1/systemone", model: "router", apiKey: "" };
   const openrouter: ProviderOk = {
     ok: true,
     name: "openrouter",
@@ -542,7 +542,7 @@ describe("a Laya server and a chain of providers", () => {
     let headers: Record<string, string> | undefined;
     const r = await askJev({
       ...base,
-      provider: laya,
+      provider: router,
       fetch: async (_u: string, init?: HttpInitLike) => {
         headers = init?.headers;
         return answer;
@@ -550,7 +550,7 @@ describe("a Laya server and a chain of providers", () => {
     });
     assert.ok(r.ok);
     assert.deepEqual(Object.keys(headers ?? {}), ["content-type"]);
-    assert.equal(r.via, "laya");
+    assert.equal(r.via, "router");
   });
 
   test("a key is sent as a bearer token to the route it belongs to", async () => {
@@ -570,29 +570,29 @@ describe("a Laya server and a chain of providers", () => {
     const urls: string[] = [];
     const r = await askJevChain({
       ...base,
-      providers: [laya, openrouter],
+      providers: [router, openrouter],
       fetch: async (url: string) => {
         urls.push(url);
-        return url.includes("nas.lan") ? down : answer;
+        return url.includes("router.example") ? down : answer;
       },
     });
     assert.ok(r.ok);
     assert.equal(r.via, "openrouter");
-    assert.deepEqual(urls, ["https://nas.lan/v1/systemone", "https://openrouter.ai/api/v1/systemone"]);
+    assert.deepEqual(urls, ["https://router.example/v1/systemone", "https://openrouter.ai/api/v1/systemone"]);
   });
 
   test("the first to answer ends the chain", async () => {
     let calls = 0;
     const r = await askJevChain({
       ...base,
-      providers: [laya, openrouter],
+      providers: [router, openrouter],
       fetch: async () => {
         calls++;
         return answer;
       },
     });
     assert.ok(r.ok);
-    assert.equal(r.via, "laya");
+    assert.equal(r.via, "router");
     assert.equal(calls, 1);
   });
 
@@ -603,14 +603,14 @@ describe("a Laya server and a chain of providers", () => {
       ...base,
       timeoutMs: 1500,
       now: () => t,
-      providers: [laya, openrouter],
+      providers: [router, openrouter],
       sleep: async (ms: number) => {
         budgets.push(ms);
         return never();
       },
       fetch: async (url: string) => {
         t += 400;
-        return url.includes("nas.lan") ? down : answer;
+        return url.includes("router.example") ? down : answer;
       },
     });
     assert.ok(r.ok);
@@ -623,7 +623,7 @@ describe("a Laya server and a chain of providers", () => {
     const r = await askJevChain({
       ...base,
       timeoutMs: 200,
-      providers: [laya, openrouter],
+      providers: [router, openrouter],
       sleep: immediately,
       fetch: async () => {
         calls++;
@@ -632,16 +632,16 @@ describe("a Laya server and a chain of providers", () => {
     });
     assert.ok(!r.ok);
     assert.equal(calls, 1);
-    assert.match(r.reason, /^laya: timed out after 200ms$/);
+    assert.match(r.reason, /^router: timed out after 200ms$/);
   });
 
   test("one provider's failure reads as it always did; several say who said what", async () => {
-    const one = await askJevChain({ ...base, providers: [laya], fetch: async () => down });
+    const one = await askJevChain({ ...base, providers: [router], fetch: async () => down });
     assert.ok(!one.ok);
-    assert.equal(one.reason, "laya said HTTP 503");
-    const two = await askJevChain({ ...base, providers: [laya, openrouter], fetch: async () => down });
+    assert.equal(one.reason, "router said HTTP 503");
+    const two = await askJevChain({ ...base, providers: [router, openrouter], fetch: async () => down });
     assert.ok(!two.ok);
-    assert.equal(two.reason, "laya said HTTP 503; then openrouter said HTTP 503");
+    assert.equal(two.reason, "router said HTTP 503; then openrouter said HTTP 503");
   });
 
   test("a turn ceded to a newer copy stops the chain", async () => {
@@ -650,7 +650,7 @@ describe("a Laya server and a chain of providers", () => {
     const r = await askJevChain({
       ...base,
       signal: abort.signal,
-      providers: [laya, openrouter],
+      providers: [router, openrouter],
       fetch: async () => {
         calls++;
         abort.abort();
@@ -664,7 +664,7 @@ describe("a Laya server and a chain of providers", () => {
 });
 
 describe("askJevRace: every provider at once, the first named preferred", () => {
-  const laya: ProviderOk = { ok: true, name: "laya", endpoint: "https://nas.lan/v1/systemone", model: "laya", apiKey: "" };
+  const router: ProviderOk = { ok: true, name: "router", endpoint: "https://router.example/v1/systemone", model: "router", apiKey: "" };
   const openrouter: ProviderOk = {
     ok: true,
     name: "openrouter",
@@ -703,10 +703,10 @@ describe("askJevRace: every provider at once, the first named preferred", () => 
 
   test("both are asked at once", async () => {
     const urls: string[] = [];
-    const r = await askJevRace({ ...base, sleep: clock().sleep, providers: [laya, openrouter], fetch: async (url: string) => (urls.push(url), answer) });
+    const r = await askJevRace({ ...base, sleep: clock().sleep, providers: [router, openrouter], fetch: async (url: string) => (urls.push(url), answer) });
     assert.ok(r.ok);
-    assert.equal(r.via, "laya");
-    assert.deepEqual(urls.sort(), ["https://nas.lan/v1/systemone", "https://openrouter.ai/api/v1/systemone"]);
+    assert.equal(r.via, "router");
+    assert.deepEqual(urls.sort(), ["https://openrouter.ai/api/v1/systemone", "https://router.example/v1/systemone"]);
   });
 
   test("a later answer waits for the first named, which wins inside the grace", async () => {
@@ -715,15 +715,15 @@ describe("askJevRace: every provider at once, the first named preferred", () => 
     const result = askJevRace({
       ...base,
       sleep: c.sleep,
-      providers: [laya, openrouter],
-      fetch: async (url: string) => (url.includes("nas.lan") ? first.promise : answer),
+      providers: [router, openrouter],
+      fetch: async (url: string) => (url.includes("router.example") ? first.promise : answer),
     });
     await tick();
     assert.ok(c.sleeps.includes(DEFAULT_PREFER_MS), "the grace started once OpenRouter answered");
     first.resolve(answer);
     const r = await result;
     assert.ok(r.ok);
-    assert.equal(r.via, "laya");
+    assert.equal(r.via, "router");
   });
 
   test("past the grace the later answer is taken", async () => {
@@ -731,8 +731,8 @@ describe("askJevRace: every provider at once, the first named preferred", () => 
     const result = askJevRace({
       ...base,
       sleep: c.sleep,
-      providers: [laya, openrouter],
-      fetch: async (url: string) => (url.includes("nas.lan") ? never() : answer),
+      providers: [router, openrouter],
+      fetch: async (url: string) => (url.includes("router.example") ? never() : answer),
     });
     await tick();
     c.fireGrace();
@@ -748,8 +748,8 @@ describe("askJevRace: every provider at once, the first named preferred", () => 
       preferMs: 0,
       // The budget runs out a moment later; the grace is none.
       sleep: (ms: number) => (ms === 0 ? Promise.resolve(undefined) : new Promise<undefined>((r) => setTimeout(() => r(undefined), 20))),
-      providers: [laya, openrouter],
-      fetch: async (url: string) => (url.includes("nas.lan") ? never() : answer),
+      providers: [router, openrouter],
+      fetch: async (url: string) => (url.includes("router.example") ? never() : answer),
     });
     assert.ok(r.ok);
     assert.equal(r.via, "openrouter");
@@ -757,21 +757,21 @@ describe("askJevRace: every provider at once, the first named preferred", () => 
 
   test("an earlier provider that fails at once does not hold the later answer", async () => {
     const c = clock();
-    const r = await askJevRace({ ...base, sleep: c.sleep, providers: [laya, openrouter], fetch: async (url: string) => (url.includes("nas.lan") ? down : answer) });
+    const r = await askJevRace({ ...base, sleep: c.sleep, providers: [router, openrouter], fetch: async (url: string) => (url.includes("router.example") ? down : answer) });
     assert.ok(r.ok);
     assert.equal(r.via, "openrouter");
     assert.ok(!c.sleeps.includes(DEFAULT_PREFER_MS), "no grace: nothing earlier is still asking");
   });
 
   test("all failing says who said what", async () => {
-    const r = await askJevRace({ ...base, sleep: clock().sleep, providers: [laya, openrouter], fetch: async () => down });
+    const r = await askJevRace({ ...base, sleep: clock().sleep, providers: [router, openrouter], fetch: async () => down });
     assert.ok(!r.ok);
-    assert.equal(r.reason, "laya said HTTP 503; openrouter said HTTP 503");
+    assert.equal(r.reason, "router said HTTP 503; openrouter said HTTP 503");
   });
 
   test("a turn ceded to a newer copy stops the race", async () => {
     const abort = new AbortController();
-    const result = askJevRace({ ...base, signal: abort.signal, sleep: clock().sleep, providers: [laya, openrouter], fetch: async () => never() });
+    const result = askJevRace({ ...base, signal: abort.signal, sleep: clock().sleep, providers: [router, openrouter], fetch: async () => never() });
     abort.abort();
     const r = await result;
     assert.ok(!r.ok);
@@ -779,9 +779,9 @@ describe("askJevRace: every provider at once, the first named preferred", () => 
   });
 
   test("one provider asks as the chain does", async () => {
-    const r = await askJevRace({ ...base, sleep: clock().sleep, providers: [laya], fetch: async () => down });
+    const r = await askJevRace({ ...base, sleep: clock().sleep, providers: [router], fetch: async () => down });
     assert.ok(!r.ok);
-    assert.equal(r.reason, "laya said HTTP 503");
+    assert.equal(r.reason, "router said HTTP 503");
   });
 
   test("the grace from the environment", () => {
@@ -796,7 +796,7 @@ describe("askJevRace: every provider at once, the first named preferred", () => 
 describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25)", () => {
   const vllm: ProviderOk = { ok: true, name: "vllm", endpoint: "https://app.vllm-sr.ai/v1/systemone", model: "vllm-sr/d3-ultra", apiKey: "k1" };
   const openrouter: ProviderOk = { ok: true, name: "openrouter", endpoint: "https://openrouter.ai/api/v1/systemone", model: "typesafe/jev-1.14", apiKey: "k2" };
-  const laya: ProviderOk = { ok: true, name: "laya", endpoint: "https://nas.lan/v1/systemone", model: "laya", apiKey: "" };
+  const router: ProviderOk = { ok: true, name: "router", endpoint: "https://router.example/v1/systemone", model: "router", apiKey: "" };
   const answer = answered({ answers: { tier: { type: "choice", choice: "opus" } } });
   const down: HttpResponseLike = { ok: false, status: 503, text: "" };
   // A fixed clock: waits here are the fake timers' alone. The real clock moves a
@@ -885,13 +885,13 @@ describe("askJevRace: a staggered reserve, and every provider's part (2026-10-25
       ...base,
       staggerMs: 300,
       sleep: t.sleep,
-      providers: [vllm, openrouter, laya],
-      fetch: async (url: string) => (urls.push(url), url.includes("nas.lan") ? answer : down),
+      providers: [vllm, openrouter, router],
+      fetch: async (url: string) => (urls.push(url), url.includes("router.example") ? answer : down),
     });
     const r = await result;
     assert.deepEqual(t.lengths().sort(), [300, 600]);
     assert.ok(r.ok);
-    assert.equal(r.via, "laya");
+    assert.equal(r.via, "router");
     assert.deepEqual(r.tries?.map((x) => x.outcome), ["failed", "failed", "won"]);
   });
 

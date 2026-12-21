@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import {
   confidenceSourceOf,
   labelOf,
-  layaBaseOf,
+  routerBaseOf,
   providerOf,
   providersOf,
   typesafeBaseOf,
@@ -61,7 +61,7 @@ describe("providerOf", () => {
 
     assert.deepStrictEqual(provider, {
       ok: false,
-      reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set",
+      reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set",
     });
   });
 
@@ -296,72 +296,80 @@ const env = (over: Partial<ProviderEnv> = {}): ProviderEnv => ({
   ...over,
 });
 
-describe("Laya on your own server", () => {
-  it("is the route when only LAYA_BASE_URL is set, and needs no key", () => {
-    assert.deepStrictEqual(providerOf(env({ LAYA_BASE_URL: "https://nas.lan:8443" })), {
+describe("2631-router on your own server", () => {
+  it("is the route when only ROUTER_BASE_URL is set, and needs no key", () => {
+    assert.deepStrictEqual(providerOf(env({ ROUTER_BASE_URL: "https://router.example:8443" })), {
       ok: true,
-      name: "laya",
-      endpoint: "https://nas.lan:8443/v1/systemone",
-      model: "laya",
+      name: "router",
+      endpoint: "https://router.example:8443/v1/systemone",
+      model: "router",
       apiKey: "",
     });
   });
 
-  it("sends LAYA_API_KEY to that server and to nowhere else", () => {
-    const p = providerOf(env({ LAYA_BASE_URL: "https://nas.lan", LAYA_API_KEY: " laya-key \n" }));
+  it("sends ROUTER_API_KEY to that server and to nowhere else", () => {
+    const p = providerOf(env({ ROUTER_BASE_URL: "https://router.example", ROUTER_API_KEY: " router-key \n" }));
     assert.ok(p.ok);
-    assert.strictEqual(p.apiKey, "laya-key");
-    assert.strictEqual(p.endpoint, "https://nas.lan/v1/systemone");
+    assert.strictEqual(p.apiKey, "router-key");
+    assert.strictEqual(p.endpoint, "https://router.example/v1/systemone");
   });
 
   it("keeps a path in front of it, and does not double the endpoint's own", () => {
-    for (const base of ["https://nas.lan/laya", "https://nas.lan/laya/", "https://nas.lan/laya/v1", "https://nas.lan/laya/v1/systemone"])
-      assert.deepStrictEqual(layaBaseOf(base), { ok: true, base: "https://nas.lan/laya" }, base);
+    for (const base of ["https://router.example/r", "https://router.example/r/", "https://router.example/r/v1", "https://router.example/r/v1/systemone"])
+      assert.deepStrictEqual(routerBaseOf(base), { ok: true, base: "https://router.example/r" }, base);
   });
 
   it("must be https and must not carry a login", () => {
     for (const [bad, reason] of [
-      ["http://nas.lan", /must use https/],
-      ["https://user:pw@nas.lan", /must not carry a login/],
-      ["nas.lan", /not a valid URL/],
+      ["http://router.example", /must use https/],
+      ["https://user:pw@router.example", /must not carry a login/],
+      ["router.example", /not a valid URL/],
     ] as const) {
-      const r = layaBaseOf(bad);
+      const r = routerBaseOf(bad);
       assert.ok(!r.ok);
       assert.match(r.reason, reason);
     }
   });
 
   it("named without a URL is an error that names the variable", () => {
-    const p = providerOf(env({ JEV_ROUTER_PROVIDER: "laya" }));
-    assert.deepStrictEqual(p, { ok: false, reason: "JEV_ROUTER_PROVIDER=laya but LAYA_BASE_URL is not set" });
+    const p = providerOf(env({ JEV_ROUTER_PROVIDER: "router" }));
+    assert.deepStrictEqual(p, { ok: false, reason: "JEV_ROUTER_PROVIDER=router but ROUTER_BASE_URL is not set" });
   });
 
   it("refuses a key a header cannot carry, without echoing it", () => {
-    const p = providerOf(env({ LAYA_BASE_URL: "https://nas.lan", LAYA_API_KEY: "has space" }));
+    const p = providerOf(env({ ROUTER_BASE_URL: "https://router.example", ROUTER_API_KEY: "has space" }));
     assert.ok(!p.ok);
-    assert.match(p.reason, /LAYA_API_KEY/);
+    assert.match(p.reason, /ROUTER_API_KEY/);
     assert.ok(!p.reason.includes("has space"));
   });
 
   it("takes its model from JEV_ROUTER_JEV_MODEL when pinned", () => {
-    const p = providerOf(env({ LAYA_BASE_URL: "https://nas.lan", JEV_ROUTER_JEV_MODEL: "laya-0.4" }));
+    const p = providerOf(env({ ROUTER_BASE_URL: "https://router.example", JEV_ROUTER_JEV_MODEL: "gemini-decision-2" }));
     assert.ok(p.ok);
-    assert.strictEqual(p.model, "laya-0.4");
+    assert.strictEqual(p.model, "gemini-decision-2");
   });
 
-  it("LAYA_MODEL names the model on the server, and does not reach the other providers in a list", () => {
-    const r = providersOf(env({ LAYA_BASE_URL: "https://jev.2631.eu", LAYA_MODEL: "multilingual", OPENROUTER_API_KEY: "or", JEV_ROUTER_PROVIDER: "laya,openrouter" }));
+  it("ROUTER_MODEL names the model on the server, and does not reach the other providers in a list", () => {
+    const r = providersOf(env({ ROUTER_BASE_URL: "https://router.example", ROUTER_MODEL: "custom", OPENROUTER_API_KEY: "or", JEV_ROUTER_PROVIDER: "router,openrouter" }));
     assert.ok(r.ok);
-    assert.deepStrictEqual(r.providers.map((p) => [p.name, p.model]), [["laya", "multilingual"], ["openrouter", "typesafe/jev-1.14"]]);
-    const both = providerOf(env({ LAYA_BASE_URL: "https://jev.2631.eu", LAYA_MODEL: "multilingual", JEV_ROUTER_JEV_MODEL: "other" }));
+    assert.deepStrictEqual(r.providers.map((p) => [p.name, p.model]), [["router", "custom"], ["openrouter", "typesafe/jev-1.14"]]);
+    const both = providerOf(env({ ROUTER_BASE_URL: "https://router.example", ROUTER_MODEL: "custom", JEV_ROUTER_JEV_MODEL: "other" }));
     assert.ok(both.ok);
-    assert.strictEqual(both.model, "multilingual", "LAYA_MODEL wins for Laya");
+    assert.strictEqual(both.model, "custom", "ROUTER_MODEL wins for 2631-router");
+  });
+
+  it("accepts 2631-router and 2631 as aliases for router", () => {
+    for (const alias of ["2631-router", "2631"]) {
+      const p = providerOf(env({ ROUTER_BASE_URL: "https://router.example", JEV_ROUTER_PROVIDER: alias }));
+      assert.ok(p.ok);
+      assert.strictEqual(p.name, "router");
+    }
   });
 
   it("comes after a TypeSafe key and before the gateway's when nothing is named", () => {
-    const laya = { LAYA_BASE_URL: "https://nas.lan" };
-    assert.strictEqual(providerOf(env({ ...laya, TYPESAFE_API_KEY: "ts" })).ok && (providerOf(env({ ...laya, TYPESAFE_API_KEY: "ts" })) as { name: string }).name, "typesafe");
-    assert.strictEqual((providerOf(env({ ...laya, AI_GATEWAY_API_KEY: "gw" })) as { name: string }).name, "laya");
+    const router = { ROUTER_BASE_URL: "https://router.example" };
+    assert.strictEqual(providerOf(env({ ...router, TYPESAFE_API_KEY: "ts" })).ok && (providerOf(env({ ...router, TYPESAFE_API_KEY: "ts" })) as { name: string }).name, "typesafe");
+    assert.strictEqual((providerOf(env({ ...router, AI_GATEWAY_API_KEY: "gw" })) as { name: string }).name, "router");
   });
 });
 
@@ -475,7 +483,7 @@ describe("OpenRouter, Command Code and OpenCode", () => {
   it("is never chosen by its key alone: that key is used for other things", () => {
     for (const key of ["OPENROUTER_API_KEY", "COMMANDCODE_API_KEY", "OPENCODE_API_KEY"] as const) {
       const p = providerOf(env({ [key]: "some-key" }));
-      assert.deepStrictEqual(p, { ok: false, reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set" });
+      assert.deepStrictEqual(p, { ok: false, reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set" });
     }
   });
 
@@ -487,25 +495,25 @@ describe("OpenRouter, Command Code and OpenCode", () => {
 });
 
 describe("a list of providers", () => {
-  const all = { LAYA_BASE_URL: "https://nas.lan", OPENROUTER_API_KEY: "or", TYPESAFE_API_KEY: "ts" };
+  const all = { ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or", TYPESAFE_API_KEY: "ts" };
 
   it("is tried in the order it is named", () => {
-    const r = providersOf(env({ ...all, JEV_ROUTER_PROVIDER: "laya, openrouter;typesafe" }));
+    const r = providersOf(env({ ...all, JEV_ROUTER_PROVIDER: "router, openrouter;typesafe" }));
     assert.ok(r.ok);
-    assert.deepStrictEqual(r.providers.map((p) => p.name), ["laya", "openrouter", "typesafe"]);
+    assert.deepStrictEqual(r.providers.map((p) => p.name), ["router", "openrouter", "typesafe"]);
   });
 
   it("names each once, ignores a name it does not know, and one that is none falls back to the keys", () => {
-    const r = providersOf(env({ ...all, JEV_ROUTER_PROVIDER: "laya,laya,bogus" }));
+    const r = providersOf(env({ ...all, JEV_ROUTER_PROVIDER: "router,router,bogus" }));
     assert.ok(r.ok);
-    assert.deepStrictEqual(r.providers.map((p) => p.name), ["laya"]);
+    assert.deepStrictEqual(r.providers.map((p) => p.name), ["router"]);
     const auto = providersOf(env({ ...all, JEV_ROUTER_PROVIDER: "bogus" }));
     assert.ok(auto.ok);
     assert.deepStrictEqual(auto.providers.map((p) => p.name), ["typesafe"]);
   });
 
   it("fails loudly when one of them cannot be built", () => {
-    const r = providersOf(env({ LAYA_BASE_URL: "https://nas.lan", JEV_ROUTER_PROVIDER: "laya,openrouter" }));
+    const r = providersOf(env({ ROUTER_BASE_URL: "https://router.example", JEV_ROUTER_PROVIDER: "router,openrouter" }));
     assert.ok(!r.ok);
     assert.match(r.reason, /OPENROUTER_API_KEY/);
   });
@@ -518,9 +526,10 @@ describe("a list of providers", () => {
 });
 
 describe("what a route says about its confidence", () => {
-  it("Laya is named on the route line and read for x_jev_confidence; the rest are Jev", () => {
-    assert.strictEqual(labelOf("laya"), "Laya");
-    assert.strictEqual(confidenceSourceOf("laya"), "x_jev");
+  it("2631-router is named on the route line and read from probabilities; the Jev routes are Jev", () => {
+    assert.strictEqual(labelOf("router"), "2631-router");
+    assert.strictEqual(confidenceSourceOf("router"), "probabilities");
+    assert.strictEqual(confidenceSourceOf("router", "jev-router"), "probabilities");
     for (const name of ["typesafe", "gateway", "openrouter", "commandcode", "opencode"] as const) {
       assert.strictEqual(labelOf(name), "Jev");
       assert.strictEqual(confidenceSourceOf(name), "jev");
@@ -541,9 +550,9 @@ describe("OpenRouter's Decisions API, and other decision models", () => {
       apiKey: "or",
       api: "decisions",
     });
-    const other = providerOf(env({ LAYA_BASE_URL: "https://nas.lan", JEV_ROUTER_API: "decisions" }));
+    const other = providerOf(env({ ROUTER_BASE_URL: "https://router.example", JEV_ROUTER_API: "decisions" }));
     assert.ok(other.ok);
-    assert.strictEqual(other.endpoint, "https://nas.lan/v1/systemone");
+    assert.strictEqual(other.endpoint, "https://router.example/v1/systemone");
     assert.strictEqual("api" in other, false);
   });
 

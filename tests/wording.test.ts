@@ -22,12 +22,12 @@ describe("wording per decision model", () => {
   });
 
   test("assignments, keyed as the bars are", () => {
-    assert.deepEqual({ ...assignmentsOf("Microsoft-Decision-1=Sonnet-Wider, laya=x;bad pair=") }, { "microsoft-decision-1": "sonnet-wider", laya: "x" });
+    assert.deepEqual({ ...assignmentsOf("Microsoft-Decision-1=Sonnet-Wider, router=x;bad pair=") }, { "microsoft-decision-1": "sonnet-wider", router: "x" });
     const available = BUILTIN_WORDINGS;
     assert.equal(wordingFor({ "microsoft/microsoft-decision-1": "sonnet-wider" }, available, "openrouter-decisions", "microsoft/microsoft-decision-1")?.name, "sonnet-wider");
     assert.equal(wordingFor({ "microsoft-decision-1": "sonnet-wider" }, available, "openrouter-decisions", "microsoft/microsoft-decision-1")?.name, "sonnet-wider");
-    assert.equal(wordingFor({ laya: "sonnet-wider" }, available, "laya", "multilingual")?.name, "sonnet-wider");
-    assert.equal(wordingFor({ laya: "nope" }, available, "laya", "multilingual"), null);
+    assert.equal(wordingFor({ router: "sonnet-wider" }, available, "router", "gemini-decision-2")?.name, "sonnet-wider");
+    assert.equal(wordingFor({ router: "nope" }, available, "router", "gemini-decision-2"), null);
     assert.equal(wordingFor({ constructor: "sonnet-wider" }, available, "constructor", "x/constructor")?.name, "sonnet-wider");
     assert.equal(wordingFor({}, available, "openrouter", "typesafe/jev-1.14"), null);
     assert.deepEqual(unknownNames({ a: "sonnet-wider", b: "nope", c: "nope" }, available), ["nope"]);

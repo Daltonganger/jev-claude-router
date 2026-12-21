@@ -115,7 +115,7 @@ export type AgentTag = {
  * who to name on the route line when it is not Jev. The arguments after
  * `offered` in `decisionOf`.
  */
-function answeredVia(result: { via?: Parameters<typeof labelOf>[0]; model?: string }): ["jev" | "x_jev" | "probabilities", string | undefined] {
+function answeredVia(result: { via?: Parameters<typeof labelOf>[0]; model?: string }): ["jev" | "probabilities", string | undefined] {
   if (result.via === undefined) return ["jev", undefined];
   const label = labelOf(result.via, result.model);
   return [confidenceSourceOf(result.via, result.model), label === "Jev" ? undefined : label];
@@ -1198,13 +1198,13 @@ export function statusReport(status: Status): string {
       commandcode: "COMMANDCODE_API_KEY",
       opencode: "OPENCODE_API_KEY",
       opencodego: "OPENCODE_API_KEY",
-      laya: "LAYA_BASE_URL",
+      router: "ROUTER_BASE_URL",
       vllm: "VLLM_SR_API_KEY",
     }[status.provider.name];
     lines.push(
       `  provider  ${status.provider.name} · ${key} is set · ${plain(status.provider.model)}` +
-        (status.provider.name === "laya"
-          ? ` · confidence read from x_jev_confidence`
+        (status.provider.name === "router"
+          ? ` · confidence read from probabilities`
           : ""),
     );
     if (status.providers !== undefined && status.providers.length > 1)

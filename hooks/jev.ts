@@ -331,7 +331,7 @@ export async function askJev(args: AskArgs): Promise<JevResult> {
     fetch(provider.endpoint, {
       method: "POST",
       headers: {
-        // A Laya server on your own network may ask for no key.
+        // A self-hosted 2631-router server on your own network may ask for no key.
         ...(provider.apiKey === "" ? {} : { authorization: `Bearer ${provider.apiKey}` }),
         "content-type": "application/json",
       },

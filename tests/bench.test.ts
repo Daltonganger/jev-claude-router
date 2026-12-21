@@ -22,7 +22,7 @@ import { promptDigest } from "../hooks/ledger.ts";
 // @ts-expect-error plain JavaScript modules
 import { barsReport, checkBar, pool } from "../scripts/bench/bars.mjs";
 // @ts-expect-error plain JavaScript modules
-import { ask, catalog, layaCatalog, OPTIONS, routerAsks, run, specOf, unknownOption, wordingOf } from "../scripts/bench/run.mjs";
+import { ask, catalog, routerCatalog, OPTIONS, routerAsks, run, specOf, unknownOption, wordingOf } from "../scripts/bench/run.mjs";
 
 const row = (label: string, pick: string | null, confidence = 0.9, ms = 100, cost = 0.00001) => ({ label, pick, confidence, ms, cost });
 
@@ -169,9 +169,9 @@ describe("report on several results files", () => {
   test("puts the models of each file side by side", () => {
     const merged = merge([
       { name: "a.json", data: { rows: { m1: rowsFor([1, 2, 3]), m2: rowsFor([1, 2, 3]) } } },
-      { name: "b.json", data: { rows: { "laya:x": rowsFor([1, 2, 3]) } } },
+      { name: "b.json", data: { rows: { "router:x": rowsFor([1, 2, 3]) } } },
     ]);
-    assert.deepEqual(Object.keys(merged), ["m1", "m2", "laya:x"]);
+    assert.deepEqual(Object.keys(merged), ["m1", "m2", "router:x"]);
   });
 
   test("a model with the same name in two files keeps both", () => {
@@ -485,13 +485,12 @@ function standIn() {
       const probabilities = Object.fromEntries(options.map((t) => [t, t === tier ? p : (1 - p) / (options.length - 1)]));
       res.setHeader("content-type", "application/json");
       if (req.url === "/v1/systemone") {
-        // A Laya server: its own `confidence` is another quantity; the Jev-scale number is x_jev_confidence.
-        const jevScale = body.model === "no-xjev" ? {} : { x_jev_confidence: p };
+        // A 2631-router server: its own `confidence` is ignored; probabilities are read.
         res.end(
           JSON.stringify({
             answers: {
-              tier: { type: "choice", choice: tier, probabilities, confidence: 0.01, ...jevScale },
-              effort: { type: "score", score: 2, probabilities: [0.1, 0.2, 0.4, 0.2, 0.1], confidence: 0.01, ...jevScale },
+              tier: { type: "choice", choice: tier, probabilities, confidence: 0.01 },
+              effort: { type: "score", score: 2, probabilities: [0.1, 0.2, 0.4, 0.2, 0.1], confidence: 0.01 },
             },
           }),
         );
@@ -582,25 +581,24 @@ describe("run, against a stand-in for the Decisions API", () => {
     }
   });
 
-  test("a model written laya:<name> is asked on your Laya server, with its key or none", async () => {
-    assert.deepEqual(specOf("laya:multilingual"), { route: "laya", model: "multilingual" });
+  test("a model written router:<name> is asked on your 2631-router server, with its key or none", async () => {
+    assert.deepEqual(specOf("router:default"), { route: "router", model: "default" });
     assert.deepEqual(specOf("perplexity/pplx-decider-v1.2"), { route: "openrouter", model: "perplexity/pplx-decider-v1.2" });
     const s = await standIn();
     try {
-      const open = await run({ cases: cases.slice(0, 2), models: ["laya:multilingual"], layaBase: s.base, layaKey: "", key: "or-key", base: "http://not-used", api: "decisions", confidence: "router" });
-      assert.ok(s.seen.every((x) => x.path === "/v1/systemone" && x.auth === undefined && x.model === "multilingual"));
-      // Read as the router reads Laya: x_jev_confidence (0.97), not its own `confidence` (0.01).
-      assert.equal(open.rows["laya:multilingual"][0].confidence, 0.97);
-      assert.deepEqual(open.rows["laya:multilingual"][0].xjev, { tier: true, effort: true });
-      const keyed = await run({ cases: cases.slice(0, 1), models: ["laya:multilingual"], layaBase: s.base, layaKey: "nas-key", key: "or-key", base: "http://not-used", api: "decisions" });
-      assert.equal(s.seen.at(-1)?.auth, "Bearer nas-key");
-      assert.equal(keyed.summaries["laya:multilingual"].answered, 1);
+      const open = await run({ cases: cases.slice(0, 2), models: ["router:default"], routerBase: s.base, routerKey: "", key: "or-key", base: "http://not-used", api: "decisions", confidence: "router" });
+      assert.ok(s.seen.every((x) => x.path === "/v1/systemone" && x.auth === undefined && x.model === "default"));
+      // Read as the router reads 2631-router: from probabilities, not its own `confidence` (0.01).
+      assert.ok(open.rows["router:default"][0].confidence > 0.9);
+      const keyed = await run({ cases: cases.slice(0, 1), models: ["router:default"], routerBase: s.base, routerKey: "router-key", key: "or-key", base: "http://not-used", api: "decisions" });
+      assert.equal(s.seen.at(-1)?.auth, "Bearer router-key");
+      assert.equal(keyed.summaries["router:default"].answered, 1);
     } finally {
       s.close();
     }
   });
 
-  test("your Laya server is asked one prompt at a time, so its latency is its own", async () => {
+  test("your 2631-router server is asked one prompt at a time by default", async () => {
     let now = 0;
     let peak = 0;
     const slow = async () => {
@@ -610,29 +608,17 @@ describe("run, against a stand-in for the Decisions API", () => {
       now--;
       return new Response(JSON.stringify({ answers: { tier: { type: "choice", choice: "opus", probabilities: { haiku: 0.1, sonnet: 0.1, opus: 0.8 } }, effort: { type: "score", score: 1 } } }), { status: 200 });
     };
-    await run({ cases, models: ["laya:multilingual"], layaBase: "http://x", base: "http://y", api: "decisions", key: "k", concurrency: 4, fetchImpl: slow as unknown as typeof fetch });
+    await run({ cases, models: ["router:default"], routerBase: "http://x", base: "http://y", api: "decisions", key: "k", concurrency: 4, fetchImpl: slow as unknown as typeof fetch });
     assert.equal(peak, 1);
     peak = 0;
-    await run({ cases, models: ["laya:multilingual"], layaBase: "http://x", layaConcurrency: 3, base: "http://y", api: "decisions", key: "k", fetchImpl: slow as unknown as typeof fetch });
+    await run({ cases, models: ["router:default"], routerBase: "http://x", routerConcurrency: 3, base: "http://y", api: "decisions", key: "k", fetchImpl: slow as unknown as typeof fetch });
     assert.ok(peak > 1);
   });
 
-  test("it says when the Jev-scale number is missing from a Laya answer", async () => {
+  test("the models on a 2631-router server are listed", async () => {
     const s = await standIn();
     try {
-      const r = await run({ cases: cases.slice(0, 2), models: ["laya:no-xjev"], layaBase: s.base, base: "http://not-used", api: "decisions", key: "k", confidence: "router" });
-      assert.deepEqual(r.rows["laya:no-xjev"][0].xjev, { tier: false, effort: false });
-      // With none, the router derives it from the probabilities, so there is still a number.
-      assert.ok(r.rows["laya:no-xjev"][0].confidence > 0.9);
-    } finally {
-      s.close();
-    }
-  });
-
-  test("the models on a Laya server are listed", async () => {
-    const s = await standIn();
-    try {
-      assert.deepEqual(await layaCatalog({ base: s.base }), ["multilingual", "english"]);
+      assert.deepEqual(await routerCatalog({ base: s.base }), ["multilingual", "english"]);
     } finally {
       s.close();
     }
@@ -787,10 +773,10 @@ describe("bench:ledger: verdicts from the ledger as a test set", () => {
 
 
 describe("bench:run asks vLLM Semantic Router and OpenCode Go too", () => {
-  test("vllm:<model> and opencodego:<model> are routes of their own; laya:<model> too, and anything else is OpenRouter", () => {
+  test("vllm:<model> and opencodego:<model> are routes of their own; router:<model> too, and anything else is OpenRouter", () => {
     assert.deepEqual(specOf("vllm:vllm-sr/d3-ultra"), { route: "vllm", model: "vllm-sr/d3-ultra" });
     assert.deepEqual(specOf("opencodego:gemini-decision-2"), { route: "opencodego", model: "gemini-decision-2" });
-    assert.deepEqual(specOf("laya:multilingual"), { route: "laya", model: "multilingual" });
+    assert.deepEqual(specOf("router:default"), { route: "router", model: "default" });
     assert.deepEqual(specOf("typesafe/jev-1.14"), { route: "openrouter", model: "typesafe/jev-1.14" });
   });
 

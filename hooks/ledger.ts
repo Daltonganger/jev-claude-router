@@ -46,7 +46,7 @@ export type LedgerEntry = {
   jev?: Tier;
   /** Its confidence in that tier. */
   confidence?: number;
-  /** Who answered: Jev, Laya, or another decision model's id. */
+  /** Who answered: Jev, 2631-router, or another decision model's id. */
   decider?: string;
   /** How long the decision took, ms. */
   ms: number;

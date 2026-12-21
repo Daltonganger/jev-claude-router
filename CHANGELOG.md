@@ -134,9 +134,9 @@
   prices, windows and plans; `JEV_ROUTER_CATALOG=0` turns it off, and
   `/jev` shows where it came from.
 - **More routes to the decision model.** `JEV_ROUTER_PROVIDER` takes `openrouter`,
-  `commandcode`, `opencode` and `laya` besides `typesafe` and `gateway`, or a list
-  tried in order (`laya,openrouter`) that shares one time budget. Each route has its
-  own key and a fixed address; `LAYA_BASE_URL` is your own server (https, any host).
+  `commandcode`, `opencode` and `router` (`2631-router`) besides `typesafe` and `gateway`, or a list
+  tried in order (`router,openrouter`) that shares one time budget. Each route has its
+  own key and a fixed address; `ROUTER_BASE_URL` is your own server (https, any host).
   OpenRouter, Command Code and OpenCode are chosen only by name.
 - **OpenRouter's Decisions API** (`JEV_ROUTER_API=decisions`) for the `openrouter`
   route, which also serves other decision models (`JEV_ROUTER_JEV_MODEL`). A model
@@ -147,14 +147,14 @@
   `catalog.json`) set the bar the sticky logic uses for the model that answered, since another
   model's confidence is not Jev's. `bench:bars` shows where a bar would help.
 - **`bench`** adds a rough cost index against your labels, from the router's own output prices.
-- **`LAYA_MODEL`** names the model on your Laya server without reaching the other
-  providers in a list. `scripts/bench` asks a Laya server too (`laya:<model>`).
+- **`ROUTER_MODEL`** names the model on your 2631-router server without reaching the other
+  providers in a list. `scripts/bench` asks a 2631-router server too (`router:<model>`).
 - **`scripts/bench`** compares decision models on your own labelled prompts:
   extract the prompts you typed, label them, and score each model on tier
   accuracy, too low or too high, calibration, the confidence bar, latency and cost.
-- **Laya's confidence is read as Jev's scale.** Laya's own `confidence` means
-  something else, so its `x_jev_confidence` is used, and the probabilities when it is
-  absent. The route line names the answerer (`Laya 85%`).
+- **`2631-router` confidence is read from probabilities.** Both tier and effort
+  confidences are derived from the probabilities field. The route line names the
+  answerer (`2631-router 90%`).
 - **`JEV_ROUTER_PLAN`** (`pro`, `max`, `api`): tiers the plan does not cover
   are not offered. Pro leaves out Fable, which on Pro runs on pay-as-you-go
   usage credits rather than the plan's limits; `/jev` says so.

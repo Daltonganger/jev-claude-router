@@ -30,9 +30,9 @@ const provider = providerOf({
   OPENROUTER_API_KEY: env.OPENROUTER_API_KEY,
   COMMANDCODE_API_KEY: env.COMMANDCODE_API_KEY,
   OPENCODE_API_KEY: env.OPENCODE_API_KEY,
-  LAYA_BASE_URL: env.LAYA_BASE_URL,
-  LAYA_API_KEY: env.LAYA_API_KEY,
-  LAYA_MODEL: env.LAYA_MODEL,
+  ROUTER_BASE_URL: env.ROUTER_BASE_URL,
+  ROUTER_API_KEY: env.ROUTER_API_KEY,
+  ROUTER_MODEL: env.ROUTER_MODEL,
   VLLM_SR_API_KEY: env.VLLM_SR_API_KEY,
   VLLM_SR_MODEL: env.VLLM_SR_MODEL,
   OPENCODEGO_MODEL: env.OPENCODEGO_MODEL,
@@ -53,7 +53,7 @@ console.log(
 );
 console.log(`endpoint       ${provider.endpoint}`);
 
-const auth = { authorization: `Bearer ${provider.apiKey}` };
+const auth = provider.apiKey === "" ? {} : { authorization: `Bearer ${provider.apiKey}` };
 
 if (provider.name === "gateway") {
   const credits = await fetch("https://ai-gateway.vercel.sh/v1/credits", {
@@ -94,7 +94,7 @@ const res = await fetch(provider.endpoint, {
   body: JSON.stringify(body),
 });
 const text = await res.text();
-const redacted = text.replaceAll(provider.apiKey, "[redacted]");
+const redacted = provider.apiKey === "" ? text : text.replaceAll(provider.apiKey, "[redacted]");
 
 if (!res.ok) {
   console.log(`evaluate       HTTP ${res.status}`);

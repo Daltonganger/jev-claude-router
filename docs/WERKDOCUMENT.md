@@ -208,24 +208,22 @@ Wat nog rest:
 De router vraagt een beslismodel welke tier en effort een turn nodig heeft. Nu is dat
 TypeSafe Jev, rechtstreeks of via de Vercel AI Gateway.
 
-### 5.1 Laya op de NAS (en elke eigen server)
+### 5.1 Eigen server (`2631-router`)
 
-- Instelbare basis-URL. HTTPS volstaat; HTTP-ondersteuning is niet nodig.
+- Instelbare basis-URL via `ROUTER_BASE_URL`. HTTPS volstaat; HTTP-ondersteuning is niet nodig.
 - Nu blokkeert `typesafeBaseOf` elke host buiten `*.typesafe.ai`, tenzij
   `JEV_ROUTER_ALLOW_CUSTOM_BASE=1`. Beter: een expliciete lijst toegestane hosts in plaats
   van die vlag, want de vlag stuurt de sleutel naar elke host.
-- Zelfondertekend certificaat op de NAS: `NODE_EXTRA_CA_CERTS` of een echt certificaat via
+- Zelfondertekend certificaat: `NODE_EXTRA_CA_CERTS` of een echt certificaat via
   een reverse proxy. In de README zetten.
-- Pad en modelnaam per backend instelbaar.
-- De timeout (standaard 1,5 s, maximaal 8 s) is waarschijnlijk te krap voor een NAS;
-  latency meten.
-- Eén codepad voor OpenRouter én Laya.
+- Pad en modelnaam per backend instelbaar (`ROUTER_MODEL`).
+- Eén codepad voor OpenRouter én `2631-router`.
 
 ### 5.2 Confidence
 
-- Laya en Jev geven `confidence` een andere betekenis. De router leest Laya's
-  `x_jev_confidence` nu niet. Toevoegen als bron, met een vaste volgorde: eigen veld →
-  `confidence` → afgeleid uit `probabilities`.
+- Een eigen server en andere beslismodellen kunnen `confidence` een andere betekenis geven.
+  Voor `router` (`2631-router`) leest de router zowel tier- als effort-confidence uit
+  `probabilities`.
 - De drempels (`DEFAULT_STICKY_CONFIDENCE`, `SUBAGENT_CONFIDENCE`) zijn voor Jev
   afgestemd. Per beslismodel eigen drempels, vastgelegd in `catalog.json` onder
   `deciders`, en gemeten (zie 7).
@@ -314,37 +312,26 @@ je een tweede route als terugval wilt (zie 9).
 ### Stand van zaken stap 4
 
 Gebouwd (`hooks/provider.ts`, `hooks/jev.ts`, `hooks/policy.ts`):
-- Routes: `typesafe`, `gateway`, `openrouter`, `commandcode`, `opencode`, `laya`. Elke route heeft een
+- Routes: `typesafe`, `gateway`, `openrouter`, `commandcode`, `opencode`, `router` (`2631-router`). Elke route heeft een
   vast adres en een eigen sleutel; die sleutel gaat alleen naar dat adres. Daarmee is de
   host-allowlist per route in de code vastgelegd (de vlag `JEV_ROUTER_ALLOW_CUSTOM_BASE` geldt nog
-  alleen voor TypeSafe). `LAYA_BASE_URL` is de uitzondering: het adres van je eigen server, https,
+  alleen voor TypeSafe). `ROUTER_BASE_URL` is de uitzondering: het adres van je eigen server, https,
   elke host, zonder login in de URL.
 - OpenRouter, Command Code en OpenCode worden **niet** gekozen op hun sleutel alleen: die sleutels
   worden ook voor andere dingen gebruikt, en dan zouden alle prompts erheen gaan. Ze worden bij naam
-  gekozen. Laya wordt wel gekozen op `LAYA_BASE_URL` alleen (die variabele is hiervoor).
-- Een lijst in `JEV_ROUTER_PROVIDER` (`laya,openrouter`) wordt op volgorde geprobeerd binnen één
+  gekozen. `router` wordt wel gekozen op `ROUTER_BASE_URL` alleen (die variabele is hiervoor).
+- Een lijst in `JEV_ROUTER_PROVIDER` (`router,openrouter`) wordt op volgorde geprobeerd binnen één
   tijdsbudget. Een directe fout (geweigerde verbinding, HTTP-fout) geeft de rest van de tijd aan de
   volgende; een timeout heeft het budget opgemaakt.
-- Laya's `confidence` is een andere grootheid (1 min de genormaliseerde entropie). De router leest
-  `x_jev_confidence` (op elk keuze- en score-antwoord, op Jevs schaal) en nooit `confidence`; ontbreekt
-  die, dan wordt het getal uit de kansen afgeleid. De routeregel noemt Laya bij naam.
-- Laya zonder sleutel wordt zonder `authorization`-header aangeroepen.
-
-Via de echte plugin gecontroleerd (`scripts/probe-plugin-laya.sh`, Claude Code 2.1.306, een stand-in die
-antwoordt als Laya, `FAKE_STYLE=laya`): de eerste beurt toont `Laya 99%`; de tweede vraagt haiku met
-`confidence` 0,99 en `x_jev_confidence` 0,5, en de plugin houdt Sonnet aan met `kept sonnet: Laya 50% on
-haiku, needs 75%`. Zou de router `confidence` lezen, dan was het model naar haiku gegaan.
+- Voor `router` (`2631-router`) worden zowel tier- als effort-confidence uit `probabilities` afgeleid;
+  een eigen `confidence` van de server wordt genegeerd. De routeregel noemt `2631-router` bij naam.
+- `router` zonder sleutel wordt zonder `authorization`-header aangeroepen.
 
 Nog open:
-- **Veldplaats van `x_jev_confidence`.** De bronnen zeggen dat het op elk `choice`- en `score`-antwoord
-  staat; een voorbeeldantwoord heb ik niet gezien. De router leest het op het antwoordobject zelf
-  (`answers.tier.x_jev_confidence`). Eén echte call naar je Laya bevestigt dat.
-- **Laya's modelnaam.** Het verzoek stuurt `model: "laya"`; of de server daar iets mee doet is
-  onbekend. `JEV_ROUTER_JEV_MODEL` overschrijft het.
 - **OpenCode's modelnaam voor Jev** is niet bevestigd; daarom moet `JEV_ROUTER_JEV_MODEL` er gezet
   worden.
 - **Drempels per beslismodel** (stap 5): de balk 0,75 en de ondergrenzen zijn op Jev afgestemd en
-  gelden ongewijzigd voor Laya tot ze gemeten zijn.
+  gelden ongewijzigd voor `router` tot ze gemeten zijn.
 - **De Decisions-API van Perplexity zelf** (`https://api.perplexity.ai/v1/decisions`) is niet
   gebouwd; die van OpenRouter wel (zie hieronder).
 - **Voorwaarden** van Command Code en OpenCode voor gebruik buiten hun eigen agent zijn niet gelezen;
@@ -390,35 +377,7 @@ te laag 11% tot 13%) en kosten dus meer, terwijl Flash het snelst is (p95 311 ms
 Met alle vier de tiers aangeboden (inclusief fable, dat nooit gelabeld was) koos Jev fable in 29% van de
 gevallen: dat was een fout in de opzet, nu verholpen met `--tiers`. Conclusie: er is geen reden om van Jev af
 te stappen en geen bewijs dat een ander model beter is; Microsoft Decision-1 is een gelijkwaardige en
-goedkopere kandidaat. Volgende stap: een tweede, andere set prompts, en Laya.
-
-**Laya op de NAS (2026-10-21, dezelfde 79 prompts, fable uit).** De server meldt twee modellen,
-`jev-router` en `jev-latest`, die identieke antwoorden geven (100% overeenstemming), en de
-`multilingual` waar de plugin op kan vragen:
-- `jev-router` / `jev-latest`: 28% exact, 61% te hoog; kiest haiku 1 keer van de 79. Tekentoets tegen Jev
-  p = 0,02 (Jev alleen goed 32, Laya alleen goed 15).
-- `multilingual`: 43% exact, 99% binnen één tier. Dat laatste komt doordat het 64 van de 79 keer sonnet
-  zegt: "altijd sonnet" haalt 38% exact en 100% binnen één tier. Het onderscheidt haiku-prompts (29 van 31
-  naar sonnet) niet van sonnet-prompts. Tegen Jev p = 0,59, maar de twee kiezen in 15% van de gevallen
-  hetzelfde.
-- Zekerheid uit de kansen: 0% tot 3% van de antwoorden haalt de balk van 75%. Met de standaardbalk zou de
-  router op Laya bijna nooit van tier wisselen.
-- Snelheid vanaf de Mac naar `jev.2631.eu`: gemiddeld 1,35 s (`multilingual`) tot 2,1 s, p95 1,9 s tot 3,3 s.
-  Dat is boven de standaard-wachttijd van 1,5 s: de meeste beurten zouden ongerouteerd blijven, en met een
-  langere wachttijd (`JEV_ROUTER_TIMEOUT_MS`, hoogstens 8000) duurt elke beurt 2 tot 3 s langer.
-**Laya opnieuw gemeten, één prompt tegelijk (2026-10-21).** De keuzes zijn identiek aan de eerste run
-(zelfde percentages en matrices); de snelheid en het veld `x_jev_confidence` zijn anders:
-- Snelheid: `multilingual` gemiddeld 366 ms, p95 575 ms; `jev-router` en `jev-latest` gemiddeld 550 ms, p95
-  1,13 s. Jev 1.14 via OpenRouter: 369 ms en 1215 ms. De eerste run vroeg vier prompts tegelijk aan de NAS en
-  mat dus deels de wachtrij; Laya past binnen de standaard-wachttijd van 1,5 s.
-- `x_jev_confidence` stond nu op alle 79 tier-antwoorden en alle 79 effort-antwoorden, dus op het
-  antwoordobject zelf, zoals de router het leest. De eerste run toonde 0 van 79. Wat er tussen de twee runs is
-  veranderd (een bijgewerkte of herstarte server is de aannemelijkste verklaring) is niet vastgesteld.
-- `multilingual` is aantoonbaar beter dan `jev-router`/`jev-latest` op deze prompts (alleen goed: 13 tegen
-  1, p < 0,01), maar zegt nog steeds 64 van de 79 keer sonnet en herkent haiku nauwelijks.
-Conclusie voor de keuzes: Laya `multilingual` is snel genoeg en gratis, maar werkt hier als een router die bijna
-altijd sonnet kiest. Als terugval of voor privacy bruikbaar; als enige beslismodel mist het de besparing die
-Jev en Microsoft wel vinden (haiku herkennen).
+goedkopere kandidaat. Volgende stap: een tweede, andere set prompts.
 
 **Woordkeuze van de tiers (gebouwd, nog niet gemeten).** Alle modellen missen sonnet; wat de router ze over elke
 tier vertelt (`TIER_CRITERIA`) is de hefboom. `bench:run --criteria` laat varianten tegen de eigen tekst
@@ -452,7 +411,7 @@ geldt als de juiste tier.
 
 **Een balk per beslismodel (gebouwd).** De standaardbalk van 75% is op Jev afgestemd. Microsofts zekerheid filtert
 bijna niets (tot 80% van zijn antwoorden haalt de balk, maar die zijn maar ongeveer 58% goed). Daarom:
-`JEV_ROUTER_DECIDER_BARS` (`microsoft-decision-1=0.5,laya=60%`; sleutel = volledig id, id na de `/`, of
+`JEV_ROUTER_DECIDER_BARS` (`microsoft-decision-1=0.5,router=60%`; sleutel = volledig id, id na de `/`, of
 routenaam) en `bars` in `catalog.json` voor een aanbeveling aan iedereen. Voorrang: de balk die je voor dat model
 noemt, dan een balk die je voor alle beslismodellen zelf zet (houdt de catalogus buiten), dan de catalogus, dan de
 standaard; `/jev sticky` is het woord van de gebruiker voor alle modellen. `/jev` toont de balken per model.
@@ -468,16 +427,14 @@ Microsoft (eigen tekst van de router) goed van fout scheidt, dus `bars` in `cata
 - Wat een balk dan doet: hij bepaalt hoe vaak de router van tier wisselt, niet hoe vaak hij gelijk heeft. Bij 75%
   houdt de router 46% (Microsoft) tot 72% (Jev) van de antwoorden vast. Of dat helpt, laat deze meting niet zien,
   want de prompts zijn onafhankelijk getrokken en dus is er geen "vorige beurt" om tegen te vergelijken.
-- **Perplexity, Mercury en Laya (balken vanaf 20%, 2026-10-21).** Perplexity v1.2 (153 antwoorden, 35% goed in het
+- **Perplexity en Mercury (balken vanaf 20%, 2026-10-21).** Perplexity v1.2 (153 antwoorden, 35% goed in het
   geheel): zijn zekerheid scheidt wel; bij balk 50% haalt 35% van de antwoorden hem en is 49% goed, bij 60% is 54% goed
   voor 25% van de antwoorden (p = 0,003 en 0,002). Daarom staat `perplexity/pplx-decider-v1.2: 0.5` in `bars`
   van `catalog.json`; een balk maakt het model niet beter (35% is onder "altijd haiku"), hij laat de router alleen
   wisselen op de antwoorden die het model zelf het zekerst weet. Perplexity Flash (153, 41%): geen balk haalt de
-  toets (beste p = 0,057 bij 65%), en Laya `multilingual` (153, 41%): zijn zekerheid zegt niets (32% tot 43% goed bij
-  elke balk, p ≈ 0,5 tot 0,97; slechts 30% van de antwoorden haalt 50%). Mercury (79): 58% tot 67% goed bij 70% tot
-  85%, tegen 39% overall, maar p = 0,005 bij 75% haalt de strenge grens (0,0038) net niet. Voor Flash en Laya geen
-  aanbeveling in de catalogus; een balk is daar een knop voor hoe vaak de router wisselt. Bij Laya haalt maar 5% van
-  de antwoorden 75%: op de standaardbalk blijft de router vrijwel altijd op de lopende tier.
+  toets (beste p = 0,057 bij 65%). Mercury (79): 58% tot 67% goed bij 70% tot
+  85%, tegen 39% overall, maar p = 0,005 bij 75% haalt de strenge grens (0,0038) net niet. Voor Flash geen
+  aanbeveling in de catalogus; een balk is daar een knop voor hoe vaak de router wisselt.
 - Jev op set A alleen, met balken vanaf 20%: de antwoorden onder 25% zijn maar 21% goed (4 van 19), de rest 58%
   (p = 0,002). Dat zit onderaan, niet bij de hoge balken waar de standaard van 75% op mikt. Of dat ook op set A + B
   zo is, is nog niet gezien (de eerdere A + B-tabel begon bij 50%).
@@ -531,7 +488,7 @@ alleen hoe vaak de router wisselt.
 
 ## 6. Compaction
 
-- Voorlopig Claude's eigen compaction behouden, vanwege Laya's kleinere invoerbudget.
+- Voorlopig Claude's eigen compaction behouden.
 - Nu staat compaction alleen aan voor `provider.name === "typesafe"`. Voor andere
   backends dat expliciet maken (`JEV_ROUTER_COMPACT=0` als standaard, duidelijke melding).
 - Los testen vóór we het per backend aanzetten, met een begrenzing op het invoerbudget.
@@ -558,7 +515,7 @@ typedefinities komen van een vaste commit (`npm run types`); controleren of die 
 
 - `plugin.json` en `homepage` wijzen nog naar de fork van Flam1ngFir3ball; aanpassen,
   met eigen versie en `CHANGELOG`.
-- Terugvaldecider: Laya eerst, bij uitval OpenRouter of Jev.
+- Terugvaldecider: `router` eerst, bij uitval OpenRouter of Jev.
 - Sleutels: niet in een gedeelde `settings.json`. Controleren of `withoutKey` een andere
   sleutelvorm maskeert.
 - Eén tabel voor `MODEL_OF`, prijzen, windows en `PRICE_DATE`, met een test die faalt als ze
@@ -584,7 +541,7 @@ typedefinities komen van een vaste commit (`npm run types`); controleren of die 
    tabel), anders blijft de router staan en meldt `/jev` dat het uit is. Een late lijst
    verandert niets in de lopende sessie. Een effort die het model niet kent wordt de
    dichtstbijzijnde die het wel kent.
-4. Provider-laag: eigen host-allowlist, Laya, OpenRouter (5.4), `x_jev_confidence`. **Gedaan**
+4. Provider-laag: eigen host-allowlist, `router` (`2631-router`), OpenRouter (5.4), `probabilities`. **Gedaan**
    (hieronder "Stand van zaken stap 4").
 5. Meetset en benchmark; pas daarna Perplexity en drempels per beslismodel. **Gereedschap
    gebouwd** (`scripts/bench`, hieronder "Stand van zaken stap 5"); de meting zelf wacht op jouw

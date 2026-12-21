@@ -6,7 +6,7 @@
  *   node --experimental-strip-types scripts/bench/report.mjs bench-results.json
  *
  * Given several files it puts their models side by side, so a model run later
- * (a Laya server, say) is compared with the ones run before without asking
+ * (your own 2631-router server, say) is compared with the ones run before without asking
  * them again. The files must come from the same labelled prompts: the same
  * cases, in the same order, run with the same --tiers and --confidence.
  */

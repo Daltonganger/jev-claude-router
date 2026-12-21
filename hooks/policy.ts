@@ -25,7 +25,7 @@ export type Decision = {
   effort: Effort;
   /** Jev's confidence in the tier, 0 to 1. The gateway rounds to 2 places. */
   confidence: number;
-  /** Who answered, when it was not Jev (Laya), for the route line. Absent for Jev. */
+  /** Who answered, when it was not Jev (e.g. 2631-router), for the route line. Absent for Jev. */
   decider?: string;
   /**
    * Jev's confidence in the effort score, separately. Measured 2026-09-22:
@@ -350,11 +350,10 @@ export function decisionOf(
   offered: readonly Tier[] = TIERS,
   /**
    * Which confidence the answer is read for (see `confidenceSourceOf`): `jev`
-   * reads `confidence`; `x_jev` reads `x_jev_confidence` and never `confidence`;
-   * `probabilities` reads neither (another model's number has no known meaning)
-   * and derives both confidences from the probabilities.
+   * reads `confidence`; `probabilities` reads neither (another model's number
+   * has no known meaning) and derives both confidences from the probabilities.
    */
-  source: "jev" | "x_jev" | "probabilities" = "jev",
+  source: "jev" | "probabilities" = "jev",
   /** Who answered, when it is not Jev, for the route line. */
   decider?: string,
 ): Decision | null {
@@ -376,7 +375,7 @@ export function decisionOf(
   // The answer's own number, in the sense `source` names, or undefined.
   const readConfidence = (answer: object): number | undefined => {
     if (source === "probabilities") return undefined;
-    const v = (answer as Record<string, unknown>)[source === "x_jev" ? "x_jev_confidence" : "confidence"];
+    const v = (answer as Record<string, unknown>).confidence;
     return typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : undefined;
   };
 
@@ -494,14 +493,14 @@ export function thresholdOf(raw: string | undefined): number {
 /**
  * Confidence bars by decision model, for the ones whose confidence does not
  * mean what Jev's does. A key is a full model id (`microsoft/microsoft-decision-1`),
- * the part after its `/` (`microsoft-decision-1`), or a route name (`laya`), lowercase;
+ * the part after its `/` (`microsoft-decision-1`), or a route name (`router`), lowercase;
  * a value is a bar as `confidenceShareOf` reads it.
  */
 export type Bars = Readonly<Record<string, number>>;
 
 const BAR_KEY = /^[\w.:@/-]{1,100}$/;
 
-/** `JEV_ROUTER_DECIDER_BARS`: `microsoft-decision-1=0.85,laya=60%`. A pair that does not parse is left out. */
+/** `JEV_ROUTER_DECIDER_BARS`: `microsoft-decision-1=0.85,router=60%`. A pair that does not parse is left out. */
 export function barsOf(raw: string | undefined): Bars {
   const out: Record<string, number> = Object.create(null);
   for (const pair of (raw ?? "").split(/[,;\s]+/)) {

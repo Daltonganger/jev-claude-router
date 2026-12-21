@@ -1,15 +1,15 @@
 /**
- * Provider resolution: which backends (a route to Jev, or Laya) should answer
- * the routing question, based on available keys and user overrides.
+ * Provider resolution: which backends (a route to Jev, or 2631-router) should
+ * answer the routing question, based on available keys and user overrides.
  *
  * Precedence:
  * 1. JEV_ROUTER_PROVIDER forces one, or a list tried in order
- *    (`laya,openrouter`): typesafe, gateway, openrouter, commandcode,
- *    opencode, opencodego, laya, vllm. A named route whose key or URL is
+ *    (`router,openrouter`): typesafe, gateway, openrouter, commandcode,
+ *    opencode, opencodego, router, vllm. A named route whose key or URL is
  *    missing is an error.
  * 2. vLLM if VLLM_SR_API_KEY is set
  * 3. TypeSafe direct if TYPESAFE_API_KEY is set
- * 4. Laya if LAYA_BASE_URL is set
+ * 4. 2631-router if ROUTER_BASE_URL is set
  * 5. Gateway if AI_GATEWAY_API_KEY is set
  * 6. Error if none is set
  *
@@ -22,9 +22,9 @@
  * https://api.typesafe.ai). Only https://api.typesafe.ai and hosts under
  * *.typesafe.ai are accepted unless JEV_ROUTER_ALLOW_CUSTOM_BASE=1. The
  * other routes have fixed hosts, and each route has its own key, which goes
- * to that route's host and nowhere else. LAYA_BASE_URL is the exception: it
- * is the address of your own server, any https host, and LAYA_API_KEY goes
- * only there.
+ * to that route's host and nowhere else. ROUTER_BASE_URL is the exception: it
+ * is the address of your own 2631-router server, any https host, and
+ * ROUTER_API_KEY goes only there.
  *
  * JEV_ROUTER_API=decisions makes the openrouter route use OpenRouter's Decisions
  * API (POST /api/alpha/decisions) instead of its System One endpoint. The
@@ -39,14 +39,14 @@
  * TypeSafe's own advice is to pin (`jev-1.13.0` on api.typesafe.ai).
  */
 
-export type RouteName = "typesafe" | "gateway" | "openrouter" | "commandcode" | "opencode" | "opencodego" | "laya" | "vllm";
+export type RouteName = "typesafe" | "gateway" | "openrouter" | "commandcode" | "opencode" | "opencodego" | "router" | "vllm";
 
 export type ProviderOk = {
   ok: true;
   name: RouteName;
   endpoint: string;
   model: string;
-  /** Empty for a Laya server that asks for none. */
+  /** Empty for a self-hosted 2631-router server that asks for no key. */
   apiKey: string;
   /** Present when the route is asked through OpenRouter's Decisions API rather than System One. */
   api?: "decisions";
@@ -74,10 +74,10 @@ export type ProviderEnv = {
   OPENROUTER_API_KEY?: string | undefined;
   COMMANDCODE_API_KEY?: string | undefined;
   OPENCODE_API_KEY?: string | undefined;
-  LAYA_BASE_URL?: string | undefined;
-  LAYA_API_KEY?: string | undefined;
-  /** The model on your Laya server (`multilingual`); wins over JEV_ROUTER_JEV_MODEL, which in a list of providers would reach them all. */
-  LAYA_MODEL?: string | undefined;
+  ROUTER_BASE_URL?: string | undefined;
+  ROUTER_API_KEY?: string | undefined;
+  /** The model on your 2631-router server; wins over JEV_ROUTER_JEV_MODEL, which in a list of providers would reach them all. */
+  ROUTER_MODEL?: string | undefined;
   VLLM_SR_API_KEY?: string | undefined;
   /** The model on vLLM Semantic Router; wins over JEV_ROUTER_JEV_MODEL, which is Jev's id and reaches every route in a list. */
   VLLM_SR_MODEL?: string | undefined;
@@ -96,12 +96,12 @@ function isJev(model: string | undefined): boolean {
 }
 
 /**
- * What the answerer is called on the route line, where it is not Jev: Laya, or
- * the id of another decision model asked through OpenRouter
+ * What the answerer is called on the route line, where it is not Jev:
+ * 2631-router, or the id of another decision model asked through OpenRouter
  * (`pplx-decider-v1.2` for `perplexity/pplx-decider-v1.2`).
  */
 export function labelOf(name: RouteName, model?: string): string {
-  if (name === "laya") return "Laya";
+  if (name === "router") return "2631-router";
   if (name === "typesafe" || name === "gateway" || isJev(model)) return "Jev";
   const id = (model ?? "").slice((model ?? "").lastIndexOf("/") + 1);
   return id.slice(0, 24) || "model";
@@ -110,13 +110,11 @@ export function labelOf(name: RouteName, model?: string): string {
 /**
  * Which confidence a route's answer is read for. `jev`: the `confidence` it
  * sends is Jev's, or derived from the probabilities when it sends none.
- * `x_jev`: its own `confidence` means something else (Laya's is one minus the
- * normalised entropy), so `x_jev_confidence` is read, and the probabilities
- * when it is absent; `confidence` never. `probabilities`: another decision
- * model, whose `confidence` has no known meaning: only its probabilities count.
+ * `probabilities`: another decision model or 2631-router, whose `confidence`
+ * has no guaranteed Jev scale: only its probabilities count.
  */
-export function confidenceSourceOf(name: RouteName, model?: string): "jev" | "x_jev" | "probabilities" {
-  if (name === "laya") return "x_jev";
+export function confidenceSourceOf(name: RouteName, model?: string): "jev" | "probabilities" {
+  if (name === "router") return "probabilities";
   return name === "typesafe" || name === "gateway" || isJev(model) ? "jev" : "probabilities";
 }
 
@@ -204,23 +202,23 @@ function baseWithoutEndpoint(url: URL): string {
 }
 
 /**
- * Your own Laya server's base URL: https, no login in it, any host. The
- * address is the user's to name, and LAYA_API_KEY goes only there.
+ * Your own 2631-router server's base URL: https, no login in it, any host.
+ * The address is the user's to name, and ROUTER_API_KEY goes only there.
  */
-export function layaBaseOf(
+export function routerBaseOf(
   raw: string | undefined,
 ): { ok: true; base: string } | { ok: false; reason: string } {
   const trimmed = (raw ?? "").trim();
-  if (!trimmed) return { ok: false, reason: "JEV_ROUTER_PROVIDER=laya but LAYA_BASE_URL is not set" };
+  if (!trimmed) return { ok: false, reason: "JEV_ROUTER_PROVIDER=router but ROUTER_BASE_URL is not set" };
   let url: URL;
   try {
     url = new URL(trimmed);
   } catch {
-    return { ok: false, reason: "LAYA_BASE_URL is not a valid URL" };
+    return { ok: false, reason: "ROUTER_BASE_URL is not a valid URL" };
   }
-  if (url.protocol !== "https:") return { ok: false, reason: "LAYA_BASE_URL must use https" };
+  if (url.protocol !== "https:") return { ok: false, reason: "ROUTER_BASE_URL must use https" };
   if (url.username !== "" || url.password !== "")
-    return { ok: false, reason: "LAYA_BASE_URL must not carry a login; use LAYA_API_KEY" };
+    return { ok: false, reason: "ROUTER_BASE_URL must not carry a login; use ROUTER_API_KEY" };
   return { ok: true, base: baseWithoutEndpoint(url) };
 }
 
@@ -272,16 +270,16 @@ function build(name: RouteName, env: ProviderEnv): ProviderResult {
       const key = keyOf(env.AI_GATEWAY_API_KEY);
       return key ? gatewayProvider(key) : { ok: false, reason: "JEV_ROUTER_PROVIDER=gateway but AI_GATEWAY_API_KEY is not set" };
     }
-    case "laya": {
-      const base = layaBaseOf(env.LAYA_BASE_URL);
+    case "router": {
+      const base = routerBaseOf(env.ROUTER_BASE_URL);
       if (!base.ok) return base;
       return {
         ok: true,
-        name: "laya",
+        name: "router",
         endpoint: `${base.base}/v1/systemone`,
-        model: (env.LAYA_MODEL ?? "").trim() || pinned || "laya",
+        model: (env.ROUTER_MODEL ?? "").trim() || pinned || "router",
         // A server on your own network may ask for no key.
-        apiKey: keyOf(env.LAYA_API_KEY) ?? "",
+        apiKey: keyOf(env.ROUTER_API_KEY) ?? "",
       };
     }
     default: {
@@ -319,7 +317,9 @@ const NAMES: Record<string, RouteName> = {
   opencodego: "opencodego",
   "opencode-go": "opencodego",
   "gemini-decision-2": "opencodego",
-  laya: "laya",
+  router: "router",
+  "2631-router": "router",
+  "2631": "router",
   vllm: "vllm",
   "vllm-sr": "vllm",
   "d3-ultra": "vllm",
@@ -342,10 +342,10 @@ function checked(p: ProviderResult, env: ProviderEnv): ProviderResult {
     commandcode: "COMMANDCODE_API_KEY",
     opencode: "OPENCODE_API_KEY",
     opencodego: "OPENCODE_API_KEY",
-    laya: "LAYA_API_KEY",
+    router: "ROUTER_API_KEY",
     vllm: "VLLM_SR_API_KEY",
   }[p.name];
-  const noKeyNeeded = p.name === "laya" && p.apiKey === "";
+  const noKeyNeeded = p.name === "router" && p.apiKey === "";
   if (!noKeyNeeded && !/^[\x21-\x7e]+$/.test(p.apiKey))
     return { ok: false, reason: `${keyName} has a line break, space or other character a key cannot have` };
   if (p.name !== "gateway" && !/^[\w.:/@+-]{1,100}$/.test(p.model))
@@ -374,9 +374,9 @@ export function providersOf(raw: ProviderEnv): { ok: true; providers: ProviderOk
   if (wanted.length === 0) {
     if (keyOf(env.VLLM_SR_API_KEY)) wanted.push("vllm");
     else if (env.TYPESAFE_API_KEY) wanted.push("typesafe");
-    else if ((env.LAYA_BASE_URL ?? "").trim()) wanted.push("laya");
+    else if ((env.ROUTER_BASE_URL ?? "").trim()) wanted.push("router");
     else if (env.AI_GATEWAY_API_KEY) wanted.push("gateway");
-    else return { ok: false, reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set" };
+    else return { ok: false, reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set" };
   }
   const providers: ProviderOk[] = [];
   for (const name of wanted) {

@@ -111,12 +111,15 @@ function load(
         lastState = init?.body ? JSON.parse(init.body).state : undefined;
         const good = ok && ![...failingHosts].some((h) => url.includes(h));
         ok = true;
-        // Laya's own `confidence` is a different quantity (one minus the
-        // normalised entropy); the Jev-scale number is `x_jev_confidence`.
-        const laya = url.includes("nas.lan");
+        // A 2631-router server's own `confidence` is ignored; the router
+        // derives tier and effort confidence from `probabilities`.
+        const router = url.includes("router.example");
         // The chosen tier carries `confidence`, the rest share what is left.
         const probabilities = Object.fromEntries(
           ["haiku", "sonnet", "opus", "fable"].map((t) => [t, t === tier ? confidence : (1 - confidence) / 3]),
+        );
+        const effortProbabilities = Object.fromEntries(
+          ["0", "1", "2"].map((k) => [k, Number(k) === Math.min(2, Math.max(0, Math.round(score))) ? scoreConfidence : (1 - scoreConfidence) / 2]),
         );
         return {
           ok: good,
@@ -124,11 +127,11 @@ function load(
           headers: {},
           text: JSON.stringify({
             answers: {
-              tier: laya
-                ? { type: "choice", choice: tier, confidence: 0.99, x_jev_confidence: confidence, probabilities }
+              tier: router
+                ? { type: "choice", choice: tier, confidence: 0.99, probabilities }
                 : { type: "choice", choice: tier, confidence, probabilities },
-              effort: laya
-                ? { type: "score", score, confidence: 0.99, x_jev_confidence: scoreConfidence }
+              effort: router
+                ? { type: "score", score, confidence: 0.99, probabilities: effortProbabilities }
                 : { type: "score", score, confidence: scoreConfidence },
             },
           }),
@@ -334,7 +337,7 @@ describe("register: the route in the reply", () => {
     );
     assert.equal(
       chunks.find((c) => c.kind === "text")!.text,
-      "> ⚠️ not routed: no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, LAYA_BASE_URL or AI_GATEWAY_API_KEY is set\n\n---\n\nreply",
+      "> ⚠️ not routed: no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set\n\n---\n\nreply",
     );
   });
 
@@ -5932,7 +5935,7 @@ describe("register: what the engine's loader accepts (2026-10-21)", () => {
   });
 });
 
-describe("register: Laya and a chain of providers (2026-10-21)", () => {
+describe("register: 2631-router and a chain of providers", () => {
   const started = async (over: Record<string, string | undefined> = {}) => {
     const kit = load({ JEV_ROUTER_STICKY: "1", ...over });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
@@ -5953,79 +5956,80 @@ describe("register: Laya and a chain of providers (2026-10-21)", () => {
     return { sent, text: chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join("") };
   }
 
-  test("LAYA_BASE_URL alone sets up Laya, and /jev says how its confidence is read", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan:8443" });
-    assert.match(await report(kit), /provider\s+laya · LAYA_BASE_URL is set · laya · confidence read from x_jev_confidence/);
+  test("ROUTER_BASE_URL alone sets up 2631-router, and /jev says how its confidence is read", async () => {
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example:8443" });
+    assert.match(await report(kit), /provider\s+router · ROUTER_BASE_URL is set · router · confidence read from probabilities/);
   });
 
-  test("a Laya server that asks for no key is sent none, and is asked at its own address", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan:8443" });
+  test("a 2631-router server that asks for no key is sent none, and is asked at its own address", async () => {
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example:8443" });
     kit.setTier("opus", 0.95, 2);
     await turn(kit, "l1");
-    assert.deepEqual(kit.asked(), [{ url: "https://nas.lan:8443/v1/systemone", authorization: undefined }]);
+    assert.deepEqual(kit.asked(), [{ url: "https://router.example:8443/v1/systemone", authorization: undefined }]);
   });
 
-  test("LAYA_API_KEY goes to Laya as a bearer token", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan", LAYA_API_KEY: "laya-secret" });
+  test("ROUTER_API_KEY goes to 2631-router as a bearer token", async () => {
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example", ROUTER_API_KEY: "router-secret" });
     kit.setTier("opus", 0.95, 2);
     await turn(kit, "l2");
-    assert.equal(kit.asked()[0]?.authorization, "Bearer laya-secret");
+    assert.equal(kit.asked()[0]?.authorization, "Bearer router-secret");
   });
 
-  test("the bar is read against x_jev_confidence, not Laya's own confidence, and the line names Laya", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan" });
+  test("the bar is read against probabilities, not the server's own confidence, and the line names 2631-router", async () => {
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example" });
     kit.setTier("sonnet", 0.95, 1, 0.9);
     await turn(kit, "l3");
-    // Laya's `confidence` says 0.99 on everything; the Jev-scale number is 0.5.
+    // The server's `confidence` says 0.99 on everything; from probabilities, 0.5 of 4 tiers is 33%.
     kit.setTier("haiku", 0.5, 0, 0.9);
     const t = await turn(kit, "l4");
-    assert.equal(t.sent.model, "claude-sonnet-5-5", "50% on x_jev_confidence does not clear a 75% bar");
-    assert.match(t.text, /kept sonnet: Laya 50% on haiku, needs 75%/);
+    assert.equal(t.sent.model, "claude-sonnet-5-5", "33% from probabilities does not clear a 75% bar");
+    assert.match(t.text, /kept sonnet: 2631-router 33% on haiku, needs 75%/);
   });
 
-  test("a confident x_jev_confidence moves the model, and the route line says Laya", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan" });
+  test("high probabilities move the model, and the route line says 2631-router", async () => {
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example" });
     kit.setTier("sonnet", 0.95, 1, 0.9);
     await turn(kit, "l5");
+    // 0.97 of 4 tiers -> (4 * 0.97 - 1) / 3 = 0.96 -> 96%.
     kit.setTier("opus", 0.97, 2, 0.9);
     const t = await turn(kit, "l6");
     assert.equal(t.sent.model, "claude-opus-5-5");
-    assert.match(t.text, /opus · high · Laya 97%/);
+    assert.match(t.text, /opus · high · 2631-router 96%/);
   });
 
-  test("a Laya failure names Laya in the reason", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan" });
+  test("a 2631-router failure names router in the reason", async () => {
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example" });
     kit.fail();
     const t = await turn(kit, "l7");
-    assert.match(t.text, /not routed: laya said HTTP 500/);
+    assert.match(t.text, /not routed: router said HTTP 500/);
   });
 
   test("with a fallback list, a failing first provider hands the turn to the next", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "laya,openrouter" });
-    kit.failHost("nas.lan");
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "router,openrouter" });
+    kit.failHost("router.example");
     kit.setTier("opus", 0.97, 2, 0.9);
     const t = await turn(kit, "l8");
-    assert.deepEqual(kit.asked().map((a) => a.url), ["https://nas.lan/v1/systemone", "https://openrouter.ai/api/v1/systemone"]);
+    assert.deepEqual(kit.asked().map((a) => a.url), ["https://router.example/v1/systemone", "https://openrouter.ai/api/v1/systemone"]);
     assert.equal(kit.asked()[1]?.authorization, "Bearer or-key");
-    assert.equal(kit.asked()[0]?.authorization, undefined, "the OpenRouter key never went to the NAS");
+    assert.equal(kit.asked()[0]?.authorization, undefined, "the OpenRouter key never went to 2631-router");
     assert.match(t.text, /opus · .* · Jev 97%/, "answered by Jev through OpenRouter, so it reads as Jev");
-    assert.match(await report(kit), /deciders\s+laya, openrouter at once/);
+    assert.match(await report(kit), /deciders\s+router, openrouter at once/);
   });
 
   test("JEV_ROUTER_PARALLEL=0 asks them one after another, as before", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "laya,openrouter", JEV_ROUTER_PARALLEL: "0" });
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "router,openrouter", JEV_ROUTER_PARALLEL: "0" });
     kit.setTier("opus", 0.97, 2, 0.9);
     await turn(kit, "l9");
-    assert.deepEqual(kit.asked().map((a) => a.url), ["https://nas.lan/v1/systemone"], "Laya answered, so OpenRouter was never asked");
-    assert.match(await report(kit), /fallback\s+laya → openrouter/);
+    assert.deepEqual(kit.asked().map((a) => a.url), ["https://router.example/v1/systemone"], "2631-router answered, so OpenRouter was never asked");
+    assert.match(await report(kit), /fallback\s+router → openrouter/);
   });
 
   test("asked at once, the first named wins when both answer", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "laya,openrouter" });
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "router,openrouter" });
     kit.setTier("opus", 0.97, 2, 0.9);
     const t = await turn(kit, "l10");
     assert.equal(kit.asked().length, 2, "both were asked");
-    assert.match(t.text, /Laya/, "the line names Laya, the first in the list");
+    assert.match(t.text, /2631-router/, "the line names 2631-router, the first in the list");
   });
 
   /** The ledger's records in the kit's store. */
@@ -6037,25 +6041,25 @@ describe("register: Laya and a chain of providers (2026-10-21)", () => {
   };
 
   test("with a stagger, a first provider that answers is the only one asked, and the ledger says so", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "laya,openrouter", JEV_ROUTER_STAGGER_MS: "400" });
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "router,openrouter", JEV_ROUTER_STAGGER_MS: "400" });
     kit.setTier("opus", 0.97, 2, 0.9);
     const t = await turn(kit, "l11");
-    assert.deepEqual(kit.asked().map((a) => a.url), ["https://nas.lan/v1/systemone"]);
-    assert.match(t.text, /Laya/);
-    assert.match(await report(kit), /deciders\s+laya, openrouter, each next one asked 400ms after the one before without an answer, or at once when it fails/);
+    assert.deepEqual(kit.asked().map((a) => a.url), ["https://router.example/v1/systemone"]);
+    assert.match(t.text, /2631-router/);
+    assert.match(await report(kit), /deciders\s+router, openrouter, each next one asked 400ms after the one before without an answer, or at once when it fails/);
     const [e] = await ledgered(kit);
-    assert.deepEqual((e?.tries as { name: string; outcome: string }[]).map((x) => [x.name, x.outcome]), [["laya", "won"], ["openrouter", "not asked"]]);
+    assert.deepEqual((e?.tries as { name: string; outcome: string }[]).map((x) => [x.name, x.outcome]), [["router", "won"], ["openrouter", "not asked"]]);
   });
 
   test("with a stagger, a failing first provider asks the next at once", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "laya,openrouter", JEV_ROUTER_STAGGER_MS: "400" });
-    kit.failHost("nas.lan");
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "router,openrouter", JEV_ROUTER_STAGGER_MS: "400" });
+    kit.failHost("router.example");
     kit.setTier("opus", 0.97, 2, 0.9);
     const t = await turn(kit, "l12");
     assert.equal(kit.asked().length, 2);
     assert.match(t.text, /Jev 97%/);
     const [e] = await ledgered(kit);
-    assert.deepEqual((e?.tries as { name: string; outcome: string }[]).map((x) => [x.name, x.outcome]), [["laya", "failed"], ["openrouter", "won"]]);
+    assert.deepEqual((e?.tries as { name: string; outcome: string }[]).map((x) => [x.name, x.outcome]), [["router", "failed"], ["openrouter", "won"]]);
   });
 
   test("a named route without its key stops the setup and says which variable", async () => {
@@ -6069,9 +6073,9 @@ describe("register: Laya and a chain of providers (2026-10-21)", () => {
     assert.equal(kit.asked().length, 0);
   });
 
-  test("compaction by Jev needs TypeSafe direct, and says so for a Laya route", async () => {
-    const kit = await started({ LAYA_BASE_URL: "https://nas.lan" });
-    assert.match(await report(kit), /compact\s+on, but the laya route cannot score tool calls/);
+  test("compaction by Jev needs TypeSafe direct, and says so for a router route", async () => {
+    const kit = await started({ ROUTER_BASE_URL: "https://router.example" });
+    assert.match(await report(kit), /compact\s+on, but the router route cannot score tool calls/);
   });
 });
 

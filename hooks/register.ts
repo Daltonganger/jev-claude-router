@@ -59,6 +59,7 @@ import {
   planOfferNote,
   setEffortSupport,
   setLadderModels,
+  withoutOlderModels,
   MODEL_OF,
   parseOverride,
   skipsRouter,
@@ -512,7 +513,7 @@ async function startModels(
  * then the catalog again, so the ladder's prices follow the models it now has.
  */
 function applySync(catalog: Catalog | null, models: ModelInfo[] | null, state: Settings["models"]): void {
-  const defaults = catalog?.defaults ?? {};
+  const defaults = withoutOlderModels(catalog?.defaults ?? {});
   setLadderModels(defaults);
   setSyncedWindows(null);
   setEffortSupport(null);

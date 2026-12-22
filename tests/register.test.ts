@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { ladderPrice, priceOfModel, sameModelAs, setOverlay, setSyncedWindows, windowOf, WINDOW_TOKENS } from "../hooks/pricing.ts";
-import { setEffortSupport, setLadderModels } from "../hooks/policy.ts";
+import { MODEL_OF, setEffortSupport, setLadderModels } from "../hooks/policy.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { CATALOG_WAIT_MS, register } from "../hooks/register.ts";
@@ -5772,6 +5772,39 @@ describe("register: plan and catalog (2026-10-21)", () => {
     const next = await started({ JEV_ROUTER_CATALOG: undefined }, "down", { ...shared, id: "sess-next-defaults" });
     assert.equal(next.catalogFetches(), 0, "the saved catalog answers");
     assert.equal(await routeFable(next), "claude-fable-5-3");
+  });
+
+  test("a saved catalog older than the plugin does not take a tier back to an older model", async () => {
+    // Seen 2026-12-22: the copy saved minutes before 5.6 became the default
+    // sent every pick to 5.5 for its six hours, whatever the plugin shipped.
+    const model = (line: string) => ({
+      line,
+      maxInputTokens: 1_000_000,
+      price: { input: 4, write5m: 5, write1h: 8, read: 0.2, output: 20 },
+    });
+    const old = file({
+      models: { "claude-opus-5-5": model("opus"), "claude-sonnet-5-5": model("sonnet") },
+      defaults: { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5" },
+    });
+    const shared = { store: new Map<string, unknown>(), id: "sess-old-catalog" };
+    await started({ JEV_ROUTER_CATALOG: undefined }, old, shared);
+    reset();
+    const kit = await started({ JEV_ROUTER_CATALOG: undefined }, "down", { ...shared, id: "sess-new-plugin" });
+    assert.equal(kit.catalogFetches(), 0, "the saved catalog answers");
+    assert.equal(MODEL_OF.opus, "claude-opus-5-6");
+    assert.equal(MODEL_OF.sonnet, "claude-sonnet-5-6");
+    for (const [tier, id] of [["opus", "claude-opus-5-6"], ["sonnet", "claude-sonnet-5-6"]] as const) {
+      kit.setTier(tier, 0.95, 3);
+      await kit.hooks.get("turn.start")!(kit.$, { text: `work for ${tier}`, turnId: tier }, async (e: unknown) => e);
+      let sent: { model?: string } = {};
+      for await (const _ of kit.hooks.get("turn.step")!(kit.$, { turnId: tier, index: 0 }, (e: { model: string }) => {
+        sent = e;
+        return answeredBy(id);
+      }));
+      assert.equal(sent.model, id);
+    }
+    // Nor weighed: a price hold hid it as "kept claude-opus-5-6: claude-opus-5-5 costs …".
+    assert.doesNotMatch(await report(kit), /(?:opus|sonnet)-5-5/);
   });
 
   test("a bad catalog default stays on the built-in model", async () => {

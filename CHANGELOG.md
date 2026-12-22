@@ -40,6 +40,11 @@
 
 ### Fixes
 
+- **A saved catalog no longer takes a tier back to an older model.** Right
+  after an update, a `catalog.json` copy saved before it (kept six hours)
+  replaced the plugin's newer models with its own older defaults, so picks went
+  to Opus 5.5 and Sonnet 5.5. The catalog now only moves a tier forward.
+
 - **vLLM Semantic Router on its new address.** The free decision API moved
   to `https://app.vllm-sr.ai/v1/systemone` on 2026-12-16;
   `decision.vllm-sr.ai` no longer resolves, so every vLLM question failed.

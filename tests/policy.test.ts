@@ -312,7 +312,7 @@ describe("a tier named in the prompt", () => {
   });
 
   test("a model id names its tier too", () => {
-    assert.equal(parseOverride("use claude-opus-5-5"), "opus");
+    assert.equal(parseOverride("use claude-opus-5-6"), "opus");
     assert.equal(parseOverride("switch to claude-haiku-5-5"), "haiku");
   });
 
@@ -496,7 +496,7 @@ describe("effort on Sonnet", () => {
       holdsSonnetEffort(on("sonnet", "high", 0.49), on("sonnet", "low", 0.9), 0.75),
       false,
     );
-    assert.equal(on("sonnet", "low", 0.9).model, "claude-sonnet-5-5");
+    assert.equal(on("sonnet", "low", 0.9).model, "claude-sonnet-5-6");
   });
 
   test("held in both directions: a rise would ratchet a stretch upward", () => {
@@ -848,7 +848,7 @@ describe("a tier named inside double quotes is being quoted, not asked for", () 
 
 describe("policy: audit regressions (2026-09-28)", () => {
   test("the sonnet tier runs the current Sonnet", () => {
-    assert.equal(MODEL_OF.sonnet, "claude-sonnet-5-5");
+    assert.equal(MODEL_OF.sonnet, "claude-sonnet-5-6");
   });
   test("a gateway answer's confidence is the chosen tier's, not the largest mass", () => {
     const d = decisionOf({

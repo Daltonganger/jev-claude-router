@@ -42,7 +42,7 @@ function load(
   let lastState: string | undefined;
   let contextTokens: number | null = 1_000;
   let agentStatus = "completed";
-  let sessionModel = "claude-opus-5-5";
+  let sessionModel = "claude-opus-5-6";
   /** What the catalog URL answers: a body, "down" for an error, "hang" for no answer. */
   let catalogReply: unknown = "down";
   let catalogFetches = 0;
@@ -283,7 +283,7 @@ describe("register: the route in the reply", () => {
     const chunks = await collect(step);
     const texts = chunks.filter((c) => c.kind === "text").map((c) => c.text);
 
-    assert.equal(sent.model, "claude-opus-5-5");
+    assert.equal(sent.model, "claude-opus-5-6");
     assert.equal(sent.effort, "high");
     // The latency is wall-clock, so it is matched loosely.
     assert.match(
@@ -382,7 +382,7 @@ describe("register: the route in the reply", () => {
         },
       ),
     );
-    assert.equal(sent.model, "claude-opus-5-5", "still routed");
+    assert.equal(sent.model, "claude-opus-5-6", "still routed");
     assert.equal(chunks.find((c) => c.kind === "text")!.text, "reply");
   });
 
@@ -395,7 +395,7 @@ describe("register: the route in the reply", () => {
     );
     const chunks = await collect(
       hooks.get("turn.step")!($, { turnId: "t6", index: 0 }, () =>
-        answeredBy("claude-opus-5-5"),
+        answeredBy("claude-opus-5-6"),
       ),
     );
     assert.equal(
@@ -407,7 +407,7 @@ describe("register: the route in the reply", () => {
     const out = await hooks.get('command.run:{"command":"jev"}')!($, {
       args: "",
     });
-    assert.match(out.text, /opus-5-5 ✓/);
+    assert.match(out.text, /opus-5-6 ✓/);
     assert.match(out.text, /90% cached/);
   });
 
@@ -420,12 +420,12 @@ describe("register: the route in the reply", () => {
     );
     await collect(
       hooks.get("turn.step")!($, { turnId: "t7", index: 0 }, () =>
-        answeredBy("claude-opus-5-5", "tool_use", 1000),
+        answeredBy("claude-opus-5-6", "tool_use", 1000),
       ),
     );
     await collect(
       hooks.get("turn.step")!($, { turnId: "t7", index: 1 }, () =>
-        answeredBy("claude-opus-5-5", "end_turn", 3000),
+        answeredBy("claude-opus-5-6", "end_turn", 3000),
       ),
     );
     const out = await hooks.get('command.run:{"command":"jev"}')!($, {
@@ -449,14 +449,14 @@ describe("register: the route in the reply", () => {
     const out = await hooks.get('command.run:{"command":"jev"}')!($, {
       args: "",
     });
-    assert.match(out.text, /haiku-5-5 ⚠ asked opus-5-5/);
+    assert.match(out.text, /haiku-5-5 ⚠ asked opus-5-6/);
   });
 
   test("a stop chunk for a turn we never saw is left alone", async () => {
     const { hooks, $ } = load();
     const chunks = await collect(
       hooks.get("turn.step")!($, { turnId: "ghost", index: 0 }, () =>
-        answeredBy("claude-opus-5-5"),
+        answeredBy("claude-opus-5-6"),
       ),
     );
     assert.equal(chunks.length, 2);
@@ -471,13 +471,13 @@ describe("register: the route in the reply", () => {
     );
     const chunks = await collect(
       hooks.get("turn.step")!($, { turnId: "t9", index: 0 }, () =>
-        answeredBy("claude-opus-5-5"),
+        answeredBy("claude-opus-5-6"),
       ),
     );
 
     const texts = chunks.filter((c) => c.kind === "text");
     const footer = texts.at(-1)!.text;
-    assert.match(footer, /```\nopus-5-5 ✓ high · Jev 91%/);
+    assert.match(footer, /```\nopus-5-6 ✓ high · Jev 91%/);
     assert.match(footer, /\$/);
     assert.equal(
       chunks.at(-1)!.kind,
@@ -505,7 +505,7 @@ describe("register: the route in the reply", () => {
     );
     const mid = await collect(
       hooks.get("turn.step")!($, { turnId: "t10", index: 0 }, () =>
-        answeredBy("claude-opus-5-5", "tool_use"),
+        answeredBy("claude-opus-5-6", "tool_use"),
       ),
     );
     assert.doesNotMatch(
@@ -518,12 +518,12 @@ describe("register: the route in the reply", () => {
 
     const last = await collect(
       hooks.get("turn.step")!($, { turnId: "t10", index: 1 }, () =>
-        answeredBy("claude-opus-5-5", "end_turn"),
+        answeredBy("claude-opus-5-6", "end_turn"),
       ),
     );
     assert.match(
       last.filter((c) => c.kind === "text").at(-1)!.text,
-      /opus-5-5 ✓ high/,
+      /opus-5-6 ✓ high/,
     );
   });
 
@@ -536,12 +536,12 @@ describe("register: the route in the reply", () => {
     );
     await collect(
       hooks.get("turn.step")!($, { turnId: "t11", index: 0 }, () =>
-        answeredBy("claude-opus-5-5", "tool_use", 1000),
+        answeredBy("claude-opus-5-6", "tool_use", 1000),
       ),
     );
     const last = await collect(
       hooks.get("turn.step")!($, { turnId: "t11", index: 1 }, () =>
-        answeredBy("claude-opus-5-5", "end_turn", 3000),
+        answeredBy("claude-opus-5-6", "end_turn", 3000),
       ),
     );
     assert.match(last.filter((c) => c.kind === "text").at(-1)!.text, /22k in/);
@@ -557,7 +557,7 @@ describe("register: the route in the reply", () => {
     );
     const chunks = await collect(
       hooks.get("turn.step")!($, { turnId: "t12", index: 0 }, () =>
-        answeredBy("claude-opus-5-5"),
+        answeredBy("claude-opus-5-6"),
       ),
     );
     assert.equal(
@@ -601,12 +601,12 @@ describe("register: the route in the reply", () => {
     );
     const chunks = await collect(
       hooks.get("turn.step")!($, { turnId: "n1", index: 0 }, () =>
-        answeredBy("claude-opus-5-5"),
+        answeredBy("claude-opus-5-6"),
       ),
     );
     const texts = chunks.filter((c) => c.kind === "text").map((c) => c.text);
     assert.match(texts[0]!, /^> ✳️ opus · high · Jev 91% · task finished · \d+ms/);
-    assert.match(texts.at(-1)!, /opus-5-5 ✓ high · Jev 91% · /);
+    assert.match(texts.at(-1)!, /opus-5-6 ✓ high · Jev 91% · /);
     const out = await hooks.get('command.run:{"command":"jev"}')!($, {
       args: "",
     });
@@ -623,15 +623,15 @@ describe("register: the route in the reply", () => {
           turnId: "sub1",
           index: 0,
           agentId: "agent-1",
-          model: "claude-opus-5-5",
+          model: "claude-opus-5-6",
         },
         (e: { model: string }) => {
           sent = e;
-          return answeredBy("claude-opus-5-5");
+          return answeredBy("claude-opus-5-6");
         },
       ),
     );
-    assert.equal(sent.model, "claude-opus-5-5", "left on the session model");
+    assert.equal(sent.model, "claude-opus-5-6", "left on the session model");
     assert.equal(
       chunks
         .filter((c) => c.kind === "text")
@@ -657,14 +657,14 @@ describe("register: the route in the reply", () => {
       hooks.get("turn.step")!(
         $,
         { turnId: "sub2", index: 0, agentId: "agent-1" },
-        () => answeredBy("claude-opus-5-5", "tool_use", 1000),
+        () => answeredBy("claude-opus-5-6", "tool_use", 1000),
       ),
     );
     await collect(
       hooks.get("turn.step")!(
         $,
         { turnId: "sub2", index: 1, agentId: "agent-1" },
-        () => answeredBy("claude-opus-5-5", "end_turn", 3000),
+        () => answeredBy("claude-opus-5-6", "end_turn", 3000),
       ),
     );
     const out = await hooks.get('command.run:{"command":"jev"}')!($, {
@@ -681,7 +681,7 @@ describe("register: the route in the reply", () => {
       hooks.get("turn.step")!(
         $,
         { turnId: "sub3", index: 0, agentId: "agent-unknown-xyz" },
-        () => answeredBy("claude-opus-5-5"),
+        () => answeredBy("claude-opus-5-6"),
       ),
     );
     const out = await hooks.get('command.run:{"command":"jev"}')!($, {
@@ -699,7 +699,7 @@ describe("register: the route in the reply", () => {
     );
     await collect(
       hooks.get("turn.step")!($, { turnId: "s4", index: 0 }, () =>
-        answeredBy("claude-opus-5-5"),
+        answeredBy("claude-opus-5-6"),
       ),
     );
     assert.equal(listCalls(), 0);
@@ -735,7 +735,7 @@ describe("register: stickiness", () => {
         { turnId: id, index: 0 },
         (e: { model: string }) => {
           sent = e;
-          return answeredBy("claude-opus-5-5");
+          return answeredBy("claude-opus-5-6");
         },
       ),
     );
@@ -764,7 +764,7 @@ describe("register: stickiness", () => {
     const second = await turn(hooks, $, "b2");
     assert.equal(
       second.sent.model,
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       "held on the first turn’s tier",
     );
     assert.match(second.text, /kept opus: Jev \d+% on haiku/);
@@ -796,7 +796,7 @@ describe("register: stickiness", () => {
     await turn(hooks, $, "e1");
     setTier("haiku", 0.4, 0);
     const second = await turn(hooks, $, "e2");
-    assert.equal(second.sent.model, "claude-opus-5-5");
+    assert.equal(second.sent.model, "claude-opus-5-6");
     assert.equal(second.sent.effort, "low");
   });
 
@@ -808,7 +808,7 @@ describe("register: stickiness", () => {
     const third = await turn(hooks, $, "f3");
     assert.equal(
       third.sent.model,
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       "still the tier that is actually running",
     );
   });
@@ -822,7 +822,7 @@ describe("register: stickiness", () => {
     const third = await turn(hooks, $, "g3");
     assert.equal(
       third.sent.model,
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       "the last turn that actually ran",
     );
   });
@@ -853,7 +853,7 @@ describe("register: the sticky subcommand", () => {
         { turnId: id, index: 0 },
         (e: { model: string }) => {
           sent = e;
-          return answeredBy("claude-opus-5-5");
+          return answeredBy("claude-opus-5-6");
         },
       ),
     );
@@ -903,7 +903,7 @@ describe("register: the sticky subcommand", () => {
     await turn(hooks, $, "h1");
     await run(hooks, $, "sticky");
     setTier("haiku", 0.4);
-    assert.equal((await turn(hooks, $, "h2")).model, "claude-opus-5-5", "held");
+    assert.equal((await turn(hooks, $, "h2")).model, "claude-opus-5-6", "held");
   });
 
   test("/jev --sticky is the same command, since that is what people type", async () => {
@@ -911,7 +911,7 @@ describe("register: the sticky subcommand", () => {
     await turn(hooks, $, "i1");
     await run(hooks, $, "--sticky");
     setTier("haiku", 0.4);
-    assert.equal((await turn(hooks, $, "i2")).model, "claude-opus-5-5");
+    assert.equal((await turn(hooks, $, "i2")).model, "claude-opus-5-6");
   });
 
   test("/jev sticky off turns it back off", async () => {
@@ -1018,7 +1018,7 @@ describe("register: a tier named in the prompt", () => {
     const asked = fetches();
     setTier("opus", 0.43, 1);
     const second = await turn(hooks, $, "f2", "use opus for this");
-    assert.equal(second.sent.model, "claude-opus-5-5");
+    assert.equal(second.sent.model, "claude-opus-5-6");
     assert.equal(second.sent.effort, "medium");
     assert.equal(fetches(), asked, "forced skips Jev");
     assert.match(second.text, /opus · medium · your pick/);
@@ -1039,7 +1039,7 @@ describe("register: a tier named in the prompt", () => {
     const { hooks, $, setTier } = await started({ JEV_ROUTER_EXCLUDE: "fable" });
     setTier("opus", 0.9);
     const t = await turn(hooks, $, "f4", "use fable and plan it");
-    assert.equal(t.sent.model, "claude-opus-5-5", "Jev’s pick stands");
+    assert.equal(t.sent.model, "claude-opus-5-6", "Jev’s pick stands");
     assert.doesNotMatch(t.text, /your pick/);
   });
 
@@ -1226,7 +1226,7 @@ describe("register: effort on Sonnet", () => {
     await turn(hooks, $, "s1a");
     setTier("sonnet", 0.9, 3, 0.49);
     const t = await turn(hooks, $, "s2a");
-    assert.equal(t.sent.model, "claude-sonnet-5-5");
+    assert.equal(t.sent.model, "claude-sonnet-5-6");
     assert.equal(t.sent.effort, "xhigh");
     assert.doesNotMatch(t.text, /kept/);
   });
@@ -1584,7 +1584,7 @@ describe("register: a downgrade priced against the context", () => {
     setContext(300_000);
     setTier("fable", 0.9, 3);
     const t = await turn(hooks, $, "u2", "plan it");
-    assert.equal(t.sent.model, "claude-sonnet-5-5", "the cheapest tier that fits, not fable");
+    assert.equal(t.sent.model, "claude-sonnet-5-6", "the cheapest tier that fits, not fable");
     assert.match(t.text, /haiku too long, moved up only to sonnet \(Jev wanted fable\)/);
     assert.doesNotMatch(t.text, /costs \$/, "no figures from a verdict that no longer applies");
   });
@@ -1793,7 +1793,7 @@ describe("register: the tiers subcommand", () => {
         { turnId: id, index: 0 },
         (e: { model: string; effort: string }) => {
           sent = e;
-          return answeredBy(e.model ?? "claude-opus-5-5");
+          return answeredBy(e.model ?? "claude-opus-5-6");
         },
       ),
     );
@@ -1844,7 +1844,7 @@ describe("register: the tiers subcommand", () => {
       setTier("opus", 0.98, 2);
       const t = await turn(hooks, $, "tf-h1a");
       assert.notEqual(t.sent.model, "claude-fable-5-2", "fable is off; it must not be held to");
-      assert.equal(t.sent.model, "claude-opus-5-5");
+      assert.equal(t.sent.model, "claude-opus-5-6");
     });
 
     test("a confident switch to another tier goes through, at a small context", async () => {
@@ -1853,7 +1853,7 @@ describe("register: the tiers subcommand", () => {
       setTier("opus", 0.98, 2);
       const t = await turn(hooks, $, "tf-h1b");
       assert.notEqual(t.sent.model, "claude-fable-5-2");
-      assert.equal(t.sent.model, "claude-opus-5-5");
+      assert.equal(t.sent.model, "claude-opus-5-6");
     });
 
     test("outgrowing haiku's window steps up to the cheapest offered tier that fits, not to the excluded one and not to fully unrouted", async () => {
@@ -1867,7 +1867,7 @@ describe("register: the tiers subcommand", () => {
       setTier("haiku", 0.99, 0);
       const t = await turn(hooks, $, "tf-h1c");
       assert.notEqual(t.sent.model, "claude-fable-5-2");
-      assert.equal(t.sent.model, "claude-sonnet-5-5");
+      assert.equal(t.sent.model, "claude-sonnet-5-6");
       assert.match(t.text, /moved up only to sonnet/);
     });
 
@@ -1882,7 +1882,7 @@ describe("register: the tiers subcommand", () => {
         hooks.get("turn.step")!(
           $,
           { turnId: "tf-h1d", index: 0 },
-          (e: { model?: string }) => answeredBy(e.model ?? "claude-opus-5-5"),
+          (e: { model?: string }) => answeredBy(e.model ?? "claude-opus-5-6"),
         ),
       );
       const sent = (chunks[0] as unknown as { model?: string })?.model;
@@ -1911,7 +1911,7 @@ describe("register: the tiers subcommand", () => {
       setTier("opus", 0.98, 2);
       const t = await turn(hooks, $, "tf-l1", xml);
       assert.equal(fetches(), asked + 1, "Jev was asked, since fable's route is no longer continuable");
-      assert.equal(t.sent.model, "claude-opus-5-5");
+      assert.equal(t.sent.model, "claude-opus-5-6");
     });
 
     test("a session-model placeholder on the excluded tier is still priced accurately, not switched at any cost", async () => {
@@ -1998,7 +1998,7 @@ describe("register: the tiers subcommand", () => {
     await run(hooks, $, "tiers off haiku");
     setTier("opus", 0.95, 1);
     const t = await turn(hooks, $, "tf8");
-    assert.equal(t.sent.model, "claude-opus-5-5", "opus (and every other non-haiku tier) is still genuinely offered");
+    assert.equal(t.sent.model, "claude-opus-5-6", "opus (and every other non-haiku tier) is still genuinely offered");
   });
 });
 
@@ -2186,7 +2186,7 @@ describe("register: one summary per reply", () => {
     assert.equal(woken.match(/% cached\)/g)?.length, 1);
     // The summary was written; the next typed prompt starts a new reply.
     const next = await turn(hooks, $, "r3", "and now this");
-    assert.match(next, /opus-5-5 ✓/);
+    assert.match(next, /opus-5-6 ✓/);
     assert.doesNotMatch(next, /2 turns/);
   });
 
@@ -2197,7 +2197,7 @@ describe("register: one summary per reply", () => {
     await hooks.get("turn.start")!($, { text: "review everything", turnId: "u1" }, async (e: unknown) => e);
     await spawn(hooks, $);
     const first = (
-      await collect(hooks.get("turn.step")!($, { turnId: "u1", index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-5")))
+      await collect(hooks.get("turn.step")!($, { turnId: "u1", index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-6")))
     ).filter((c) => c.kind === "text").map((c) => c.text).join("");
     assert.equal(first.match(/% cached\)/g)?.length, 1, "the reply is summarised");
     const woken = await turn(hooks, $, "u2", '<task-notification><task-id>agent-1</task-id><summary>Agent "reviewer" completed</summary></task-notification>');
@@ -2213,7 +2213,7 @@ describe("register: one summary per reply", () => {
     await collect(hooks.get("turn.step")!($, { turnId: "e1", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
     // Still running, and the person moves on.
     const later = await turn(hooks, $, "e2", "unrelated quick question");
-    assert.match(later, /opus-5-5 ✓/);
+    assert.match(later, /opus-5-6 ✓/);
   });
 
   test("a spawn the router leaves alone still belongs to the reply", async () => {
@@ -2335,7 +2335,7 @@ describe("register: a session that was already running", () => {
     setTier("opus", 0.99, 1);
     const t = await turn(hooks, $, "s2");
     assert.equal(t.sent.model, "claude-opus-5");
-    assert.match(t.text, /kept claude-opus-5: claude-opus-5-5 costs \$/);
+    assert.match(t.text, /kept claude-opus-5: claude-opus-5-6 costs \$/);
     // The resume's model is the session's now, whatever was read before it.
     assert.match((await run(hooks, $, "")).text, /session\s+claude-opus-5, still on it/);
   });
@@ -2379,7 +2379,7 @@ describe("register: a session that was already running", () => {
     setSessionModel("claude-sonnet-5");
     await hooks.get("classic.PostModelSwitch")!(
       $,
-      { from_model: "claude-opus-5-5", to_model: "claude-sonnet-5", source: "user" },
+      { from_model: "claude-opus-5-6", to_model: "claude-sonnet-5", source: "user" },
       async (e: unknown) => e,
     );
     setContext(150_000);
@@ -2416,13 +2416,13 @@ describe("register: a session that was already running", () => {
 
   test("a [1m] session model is the ladder's model, spelled the engine's way", async () => {
     const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" });
-    kit.setSessionModel("claude-opus-5-5[1m]");
+    kit.setSessionModel("claude-opus-5-6[1m]");
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     const { hooks, $, setTier, setContext } = kit;
     setContext(200_000);
     setTier("opus", 0.95, 1);
     const t = await turn(hooks, $, "m3");
-    assert.equal(t.sent.model, "claude-opus-5-5[1m]", "nothing changes under the loop");
+    assert.equal(t.sent.model, "claude-opus-5-6[1m]", "nothing changes under the loop");
     assert.doesNotMatch(t.text, /kept/);
   });
 
@@ -2430,7 +2430,7 @@ describe("register: a session that was already running", () => {
     const { hooks, $ } = await started();
     await run(hooks, $, "off");
     await collect(
-      hooks.get("turn.step")!($, { turnId: "s7", index: 0 }, () => answeredBy("claude-opus-5-5")),
+      hooks.get("turn.step")!($, { turnId: "s7", index: 0 }, () => answeredBy("claude-opus-5-6")),
     );
     await run(hooks, $, "on");
     assert.match((await run(hooks, $, "")).text, /spent\s+\$0\.\d+ this session/);
@@ -2508,7 +2508,7 @@ describe("register: a reload of the module", () => {
     const kit = await boot({ store, id: "sess-E" });
     assert.match((await run(kit.hooks, kit.$, "")).text, /No turns yet/);
     kit.setTier("opus", 0.9, 1);
-    assert.equal((await turn(kit.hooks, kit.$, "e1")).sent.model, "claude-opus-5-5");
+    assert.equal((await turn(kit.hooks, kit.$, "e1")).sent.model, "claude-opus-5-6");
   });
 
   test("a store that refuses to save does not cost the turn", async () => {
@@ -2518,7 +2518,7 @@ describe("register: a reload of the module", () => {
       throw new Error("store over 4 MiB");
     };
     kit.setTier("opus", 0.9, 1);
-    assert.equal((await turn(kit.hooks, kit.$, "f1")).sent.model, "claude-opus-5-5");
+    assert.equal((await turn(kit.hooks, kit.$, "f1")).sent.model, "claude-opus-5-6");
   });
 
   test("a reload in the middle of a turn keeps the rest of that turn routed, with one line", async () => {
@@ -2623,7 +2623,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     setContext(190_000);
     setTier("opus", 0.6, 2);
     const t = await turn(hooks, $, "w2", "now implement it");
-    assert.equal(t.sent.model, "claude-sonnet-5-5", "haiku takes 200k; the doubt about opus still stands, so only one step up");
+    assert.equal(t.sent.model, "claude-sonnet-5-6", "haiku takes 200k; the doubt about opus still stands, so only one step up");
     assert.match(t.text, /haiku too long, moved up only to sonnet/);
   });
 
@@ -2635,7 +2635,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     setContext(190_000);
     setTier("haiku", 0.99, 0);
     const t = await turn(hooks, $, "hh2", "3+3");
-    assert.equal(t.sent.model, "claude-sonnet-5-5");
+    assert.equal(t.sent.model, "claude-sonnet-5-6");
     assert.match(t.text, /haiku too long, moved up only to sonnet/);
   });
 
@@ -2646,7 +2646,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     await turn(hooks, $, "ex1", "2+2");
     setContext(190_000);
     const t = await turn(hooks, $, "ex2", "yes");
-    assert.equal(t.sent.model, "claude-opus-5-5", "sonnet is excluded, so the next offered tier");
+    assert.equal(t.sent.model, "claude-opus-5-6", "sonnet is excluded, so the next offered tier");
   });
 
   test("the step-up line names Jev's pick only when it differs, and keeps a named tier as your pick", async () => {
@@ -2675,12 +2675,12 @@ describe("register: audit regressions (2026-09-23)", () => {
     await turn(kit.hooks, kit.$, "rs1", "2+2");
     // /resume another conversation: opus, 300k, cache warm.
     shared.id = "sess-OTHER-CONV";
-    kit.setSessionModel("claude-opus-5-5");
-    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-5", context_tokens: 300_000 }, async (e: unknown) => e);
+    kit.setSessionModel("claude-opus-5-6");
+    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-6", context_tokens: 300_000 }, async (e: unknown) => e);
     kit.setContext(300_000);
     kit.setTier("haiku", 0.99, 0);
     const t = await turn(kit.hooks, kit.$, "rs2", "3+3");
-    assert.equal(t.sent.model, "claude-opus-5-5", "the resumed conversation's warm opus, not a stale haiku step-up");
+    assert.equal(t.sent.model, "claude-opus-5-6", "the resumed conversation's warm opus, not a stale haiku step-up");
     assert.doesNotMatch((await run(kit.hooks, kit.$, "")).text, /2\+2/, "the other session's history did not carry over");
   });
 
@@ -2737,7 +2737,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     setContext(190_000);
     setTier("sonnet", 0.6, 1);
     const t = await turn(hooks, $, "wn2", "a small edit");
-    assert.equal(t.sent.model, "claude-sonnet-5-5");
+    assert.equal(t.sent.model, "claude-sonnet-5-6");
     assert.doesNotMatch(t.text, /moved up only/);
   });
 
@@ -2835,7 +2835,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     assert.equal((await turn(hooks, $, "g1", "2+2")).sent.model, "claude-haiku-5-5");
     setContext(190_000);
     const t = await turn(hooks, $, "g2", "yes");
-    assert.equal(t.sent.model, "claude-sonnet-5-5", "the cheapest tier that fits, not an unrouted turn");
+    assert.equal(t.sent.model, "claude-sonnet-5-6", "the cheapest tier that fits, not an unrouted turn");
     assert.match(t.text, /haiku too long, moved up only to sonnet/);
   });
 
@@ -3003,7 +3003,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     for (const k of [stale, fresh])
       await k.hooks.get("turn.start")!(k.$, { text: "restarted, do another audit", turnId: "d1" }, async (e: unknown) => e);
     const outOf = async (k: typeof stale) =>
-      (await collect(k.hooks.get("turn.step")!(k.$, { turnId: "d1", index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-5"))))
+      (await collect(k.hooks.get("turn.step")!(k.$, { turnId: "d1", index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-6"))))
         .filter((c) => c.kind === "text")
         .map((c) => c.text)
         .join("");
@@ -3041,9 +3041,9 @@ describe("register: audit regressions (2026-09-23)", () => {
     b.setTier("opus", 0.95, 1);
     const ta = await turn(a.hooks, a.$, "cx1", "implement the parser");
     const tb = await turn(b.hooks, b.$, "cx2", "implement the parser");
-    assert.equal(ta.sent.model, "claude-opus-5-5", "session A is routed");
+    assert.equal(ta.sent.model, "claude-opus-5-6", "session A is routed");
     assert.match(ta.text, /✳️/, "session A gets its own line");
-    assert.equal(tb.sent.model, "claude-opus-5-5", "session B is not ceded to A's claim");
+    assert.equal(tb.sent.model, "claude-opus-5-6", "session B is not ceded to A's claim");
     assert.match(tb.text, /✳️/, "session B gets its own line too");
   });
 
@@ -3058,7 +3058,7 @@ describe("register: audit regressions (2026-09-23)", () => {
       yield {
         kind: "text",
         index: 0,
-        text: "> ✳️ opus · medium · Jev 12% · 999ms\n\n---\n\nMerged.\n\n```\nopus-5-5 ✓ medium · Jev 12% · $0.21 · 450k in (99% cached) · 3k out\n```",
+        text: "> ✳️ opus · medium · Jev 12% · 999ms\n\n---\n\nMerged.\n\n```\nopus-5-6 ✓ medium · Jev 12% · $0.21 · 450k in (99% cached) · 3k out\n```",
         ref: 1,
       };
       yield { kind: "stop", stopReason: "end_turn", usage: usage(model, 1000), ref: 2 };
@@ -3083,7 +3083,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     await kit.hooks.get("turn.start")!(kit.$, { text: "audit it", turnId: "p1" }, async (e: unknown) => e);
     const reply =
       "> ✳️ opus · medium · kept opus: Jev 32% on fable, needs 90% · 430ms\n\n---\n\nThe restart came back clean." +
-      "\n\n```\nopus-5-5 ✓ medium · Jev 32% · $0.22 · 773k in (99% cached) · 2k out\n```";
+      "\n\n```\nopus-5-6 ✓ medium · Jev 32% · $0.22 · 773k in (99% cached) · 2k out\n```";
     async function* pieces(model: string) {
       for (let i = 0; i < reply.length; i += 3) yield { kind: "text", index: 0, text: reply.slice(i, i + 3), ref: 1 + i };
       yield { kind: "stop", stopReason: "end_turn", usage: usage(model, 1000), ref: 9999 };
@@ -3144,7 +3144,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     setContext(250_000);
     setTier("fable", 0.97, 3);
     const t = await turn(hooks, $, "u2", "now plan the migration");
-    assert.equal(t.sent.model, "claude-opus-5-5", "kept on the warm tier");
+    assert.equal(t.sent.model, "claude-opus-5-6", "kept on the warm tier");
     assert.match(t.text, /kept opus: fable costs \$4\.06 vs \$0\.\d+, over the \$1\.00 limit/);
   });
 
@@ -3212,8 +3212,8 @@ describe("register: audit regressions (2026-09-23)", () => {
     b.setTier("opus", 0.95, 1);
     const tb = await turn(b.hooks, b.$, "y1", "implement the parser");
     const ta = await turn(a.hooks, a.$, "y2", "implement the parser");
-    assert.equal(tb.sent.model, "claude-opus-5-5");
-    assert.equal(ta.sent.model, "claude-opus-5-5", "the older session is not ceded");
+    assert.equal(tb.sent.model, "claude-opus-5-6");
+    assert.equal(ta.sent.model, "claude-opus-5-6", "the older session is not ceded");
     assert.match(ta.text, /✳️/);
   });
 
@@ -3278,7 +3278,7 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a step whose turn.start this copy never saw still counts what it cost", async () => {
     const { hooks, $ } = await boot();
-    await collect(hooks.get("turn.step")!($, { turnId: "orphan", index: 0 }, () => answeredBy("claude-opus-5-5")));
+    await collect(hooks.get("turn.step")!($, { turnId: "orphan", index: 0 }, () => answeredBy("claude-opus-5-6")));
     assert.match((await run(hooks, $, "")).text, /spent\s+\$0\.0\d+ this session/);
   });
 
@@ -3292,7 +3292,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     const { hooks, $, setTier } = await boot();
     setTier("opus", 0.95, 1);
     await hooks.get("turn.start")!($, { text: "implement it", turnId: "mix1" }, async (e: unknown) => e);
-    await collect(hooks.get("turn.step")!($, { turnId: "mix1", index: 0 }, () => answeredBy("claude-opus-5-5", "tool_use")));
+    await collect(hooks.get("turn.step")!($, { turnId: "mix1", index: 0 }, () => answeredBy("claude-opus-5-6", "tool_use")));
     const afterPriced = Number((await run(hooks, $, "")).text.match(/spent\s+\$([\d.]+)/)?.[1]);
     assert.ok(afterPriced > 0, "the priced step is counted");
     await collect(hooks.get("turn.step")!($, { turnId: "mix1", index: 1 }, () => answeredBy("<synthetic>")));
@@ -3309,7 +3309,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     setTier("opus", 0.95, 1);
     await hooks.get("turn.start")!($, { text: "implement it", turnId: "mix2" }, async (e: unknown) => e);
     await collect(hooks.get("turn.step")!($, { turnId: "mix2", index: 0 }, () => answeredBy("<synthetic>", "tool_use")));
-    await collect(hooks.get("turn.step")!($, { turnId: "mix2", index: 1 }, () => answeredBy("claude-opus-5-5")));
+    await collect(hooks.get("turn.step")!($, { turnId: "mix2", index: 1 }, () => answeredBy("claude-opus-5-6")));
     assert.match((await run(hooks, $, "")).text, /spent\s+\$0\.0\d+ this session/, "the priced step is not lost");
   });
 
@@ -3683,7 +3683,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     // marker so `first` stands for the other process it models.
     (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
     first.setTier("opus", 0.9, 1);
-    assert.equal((await turn(first.hooks, first.$, "e1", "implement the parser")).sent.model, "claude-opus-5-5");
+    assert.equal((await turn(first.hooks, first.$, "e1", "implement the parser")).sent.model, "claude-opus-5-6");
   });
 
   test("two copies of the module in one session: the newest routes and writes, the old stands aside", async () => {
@@ -3753,7 +3753,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     );
     await hooks.get("classic.PostModelSwitch")!(
       $,
-      { from_model: "claude-opus-5-5", to_model: "claude-fable-5-2", source: "resume" },
+      { from_model: "claude-opus-5-6", to_model: "claude-fable-5-2", source: "resume" },
       async (e: unknown) => e,
     );
     setTier("haiku", 0.99, 0);
@@ -3787,7 +3787,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     async function* textThenTool() {
       yield { kind: "text", index: 0, text: "reply", ref: 1 };
       yield { kind: "tool", index: 1, ref: 2 };
-      yield { kind: "stop", stopReason: "max_tokens", usage: usage("claude-opus-5-5"), ref: 3 };
+      yield { kind: "stop", stopReason: "max_tokens", usage: usage("claude-opus-5-6"), ref: 3 };
       return { stopReason: "max_tokens" };
     }
     const chunks = await collect(hooks.get("turn.step")!($, { turnId: "i1", index: 0 }, () => textThenTool()));
@@ -3832,7 +3832,7 @@ describe("register: audit regressions (2026-09-28)", () => {
     assert.match(text, /^> ✳️ opus · /, "the route line is written");
     assert.match(text, /> ⚠️ This force-pushes\.\n> ⚠️ It rewrites history\.\n\nHere is the plan\.$/, "both warnings kept");
     await step(1, "more");
-    assert.deepEqual(models, ["claude-opus-5-5", "claude-opus-5-5"], "the second step is still rewritten");
+    assert.deepEqual(models, ["claude-opus-5-6", "claude-opus-5-6"], "the second step is still rewritten");
   });
 });
 
@@ -3880,7 +3880,7 @@ describe("register: a switch no response confirmed (2026-09-28)", () => {
       return { sent, text: chunks.filter((c) => c.kind === "text").map((c) => c.text).join("") };
     };
     setTier("opus", 0.95, 2);
-    assert.equal((await turn("u1", "implement it", (m) => answeredBy(m))).sent, "claude-opus-5-5");
+    assert.equal((await turn("u1", "implement it", (m) => answeredBy(m))).sent, "claude-opus-5-6");
     setTier("fable", 0.95, 3);
     // Failed before the model said anything: nothing was written on fable.
     async function* failedEarly() {
@@ -4042,7 +4042,7 @@ describe("register: round-3 audit (2026-09-29)", () => {
     await turnOn(a, "m0");
     shared.id = "sess-M2";
     await a.hooks.get("classic.SessionStart")!(a.$, { source: "resume" }, async (e: unknown) => e);
-    await a.hooks.get("classic.PostModelSwitch")!(a.$, { from_model: "claude-opus-5-5", to_model: "claude-haiku-5-5", source: "user" }, async (e: unknown) => e);
+    await a.hooks.get("classic.PostModelSwitch")!(a.$, { from_model: "claude-opus-5-6", to_model: "claude-haiku-5-5", source: "user" }, async (e: unknown) => e);
     assert.match((await run(a.hooks, a.$, "")).text, /session\s+claude-haiku-5-5, nothing routed yet/);
   });
 
@@ -4066,13 +4066,13 @@ describe("register: round-3 audit (2026-09-29)", () => {
     shared.id = "sess-EB";
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", prompt_cache_likely_expired: true }, async (e: unknown) => e);
     shared.id = "sess-EC";
-    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", context_tokens: 10_000, model: "claude-opus-5-5" }, async (e: unknown) => e);
+    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", context_tokens: 10_000, model: "claude-opus-5-6" }, async (e: unknown) => e);
     kit.setContext(10_000);
     kit.setTier("haiku", 0.95, 0);
     await kit.hooks.get("turn.start")!(kit.$, { text: "2+2", turnId: "e1" }, async (e: unknown) => e);
     let sent = "";
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "e1", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
-    assert.equal(sent, "claude-opus-5-5", "held on the warm cache, not priced as cold");
+    assert.equal(sent, "claude-opus-5-6", "held on the warm cache, not priced as cold");
   });
 
   test("a spawn another hook denied is not recorded as an agent", async () => {
@@ -4080,7 +4080,7 @@ describe("register: round-3 audit (2026-09-29)", () => {
     await kit.hooks.get("agent.spawn")!(
       kit.$,
       { prompt: "scan", description: "Scan repo", subagentType: "general-purpose", fork: false, background: false },
-      async () => ({ model: "claude-opus-5-5", deny: "not allowed" }),
+      async () => ({ model: "claude-opus-5-6", deny: "not allowed" }),
     );
     assert.doesNotMatch((await run(kit.hooks, kit.$, "")).text, /Scan repo/);
   });
@@ -4192,7 +4192,7 @@ describe("register: round-3 audit, persistence (2026-09-29)", () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-EXP" };
     const a = load(undefined, shared);
     await a.hooks.get("session.start")!(a.$, {}, async (e: unknown) => e);
-    await a.hooks.get("classic.SessionStart")!(a.$, { source: "resume", prompt_cache_likely_expired: true, context_tokens: 60_000, model: "claude-opus-5-5" }, async (e: unknown) => e);
+    await a.hooks.get("classic.SessionStart")!(a.$, { source: "resume", prompt_cache_likely_expired: true, context_tokens: 60_000, model: "claude-opus-5-6" }, async (e: unknown) => e);
     await a.hooks.get('command.run:{"command":"jev"}')!(a.$, { args: "quiet" });
     await new Promise((r) => setTimeout(r, 5));
     const b = load(undefined, shared);
@@ -4274,7 +4274,7 @@ describe("register: round-4 audit (2026-09-29)", () => {
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     await turnOn(kit, "z0");
     shared.id = "sess-X2";
-    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", prompt_cache_likely_expired: true, context_tokens: 60_000, model: "claude-opus-5-5" }, async (e: unknown) => e);
+    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", prompt_cache_likely_expired: true, context_tokens: 60_000, model: "claude-opus-5-6" }, async (e: unknown) => e);
     kit.setContext(60_000);
     kit.setTier("fable", 0.95, 3);
     await kit.hooks.get("turn.start")!(kit.$, { text: "plan it", turnId: "z2" }, async (e: unknown) => e);
@@ -4412,7 +4412,7 @@ describe("register: round-5 findings (2026-09-29)", () => {
     kit.setTier("fable", 0.95, 3);
     await kit.hooks.get("agent.spawn")!(kit.$, { prompt: "p", description: "d", subagentType: "Explore", fork: false, background: true }, async (e: { model?: string }) => ({ model: e.model ?? "inherit", agentId: "routed-1" }));
     for (let i = 0; i < 60; i++)
-      await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: `fk${i}`, index: 0, agentId: `fork-${i}` }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-5")));
+      await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: `fk${i}`, index: 0, agentId: `fork-${i}` }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-6")));
     await kit.hooks.get("agent.spawn")!(kit.$, { prompt: "p", description: "d", subagentType: "Explore", fork: false, background: true }, async (e: { model?: string }) => ({ model: e.model ?? "inherit", agentId: "routed-2" }));
     const snap = shared.store.get("session:sess-FORK") as { spawned: [string, number][] };
     assert.ok(snap.spawned.length <= 2, `spawned ${snap.spawned.length}`);
@@ -4513,7 +4513,7 @@ describe("register: round-6 session driver findings (2026-09-29)", () => {
   test("a tier turned off is not held to after a compaction in the middle of the turn that moved to it", async () => {
     const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setSessionModel("claude-sonnet-5-5");
+    kit.setSessionModel("claude-sonnet-5-6");
     kit.setContext(20_000);
     kit.setTier("fable", 0.95, 3);
     await kit.hooks.get("turn.start")!(kit.$, { text: "switch to fable", turnId: "x1" }, async (e: unknown) => e);
@@ -4571,11 +4571,11 @@ describe("register: round-6 session driver findings (2026-09-29)", () => {
     kit.fail();
     await turn("r1", "implement it");
     shared.id = "sess-RB";
-    kit.setSessionModel("claude-opus-5-5");
-    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-5", context_tokens: 30_000 }, async (e: unknown) => e);
+    kit.setSessionModel("claude-opus-5-6");
+    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-6", context_tokens: 30_000 }, async (e: unknown) => e);
     // Back to A, the session now reported on opus.
     shared.id = "sess-RA";
-    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-5", context_tokens: 30_000 }, async (e: unknown) => e);
+    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-6", context_tokens: 30_000 }, async (e: unknown) => e);
     await run(kit.hooks, kit.$, "tiers off haiku");
     kit.setTier("sonnet", 0.5);
     assert.notEqual(await turn("r2", "implement the next part"), "claude-haiku-5-5");
@@ -4617,12 +4617,12 @@ describe("register: round-7 findings (2026-09-29)", () => {
     kit.setTier("opus", 0.95, 2);
     await turn("u1", "design the system", false);
     shared.id = "sess-RU2";
-    kit.setSessionModel("claude-sonnet-5-5");
-    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-sonnet-5-5", context_tokens: 30_000 }, async (e: unknown) => e);
+    kit.setSessionModel("claude-sonnet-5-6");
+    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-sonnet-5-6", context_tokens: 30_000 }, async (e: unknown) => e);
     shared.id = "sess-RU";
-    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-sonnet-5-5", context_tokens: 30_000 }, async (e: unknown) => e);
+    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-sonnet-5-6", context_tokens: 30_000 }, async (e: unknown) => e);
     kit.setTier("haiku", 0.5, 2);
-    assert.equal(await turn("u2", "implement the next part"), "claude-sonnet-5-5");
+    assert.equal(await turn("u2", "implement the next part"), "claude-sonnet-5-6");
   });
   test("a seen: record whose owner record is gone is swept once old", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-SW" };
@@ -4646,15 +4646,15 @@ describe("register: round-7 full-read findings (2026-09-29)", () => {
     await a.hooks.get("session.end")!(a.$, {}, async (e: unknown) => e);
     (globalThis as { __jevRouterLive?: unknown }).__jevRouterLive = undefined;
     const b = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
-    b.setSessionModel("claude-sonnet-5-5");
+    b.setSessionModel("claude-sonnet-5-6");
     b.setContext(30_000);
     await b.hooks.get("session.start")!(b.$, {}, async (e: unknown) => e);
-    await b.hooks.get("classic.SessionStart")!(b.$, { source: "resume", model: "claude-sonnet-5-5", context_tokens: 30_000 }, async (e: unknown) => e);
+    await b.hooks.get("classic.SessionStart")!(b.$, { source: "resume", model: "claude-sonnet-5-6", context_tokens: 30_000 }, async (e: unknown) => e);
     b.setTier("haiku", 0.4, 1);
     let sent = "";
     await b.hooks.get("turn.start")!(b.$, { text: "next", turnId: "f2" }, async (e: unknown) => e);
     await collect(b.hooks.get("turn.step")!(b.$, { turnId: "f2", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
-    assert.equal(sent, "claude-sonnet-5-5");
+    assert.equal(sent, "claude-sonnet-5-6");
   });
   test("the footer says a turn went unrouted instead of showing the route before it", async () => {
     const kit = load();
@@ -4662,7 +4662,7 @@ describe("register: round-7 full-read findings (2026-09-29)", () => {
     await kit.hooks.get("turn.start")!(kit.$, { text: "x", turnId: "g1" }, async (e: unknown) => e);
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "g1", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
     // /model leaves nothing running to stay on, so a Jev failure is unrouted.
-    await kit.hooks.get("classic.PostModelSwitch")!(kit.$, { from_model: "claude-opus-5-5", to_model: "claude-sonnet-5-5", source: "user" }, async (e: unknown) => e);
+    await kit.hooks.get("classic.PostModelSwitch")!(kit.$, { from_model: "claude-opus-5-6", to_model: "claude-sonnet-5-6", source: "user" }, async (e: unknown) => e);
     kit.fail();
     await kit.hooks.get("turn.start")!(kit.$, { text: "y", turnId: "g2" }, async (e: unknown) => e);
     const out = await kit.hooks.get('ui.render:{"component":"SessionMode"}')!(kit.$, { props: { modes: [] } }, async (e: { props: { modes: string[] } }) => e);
@@ -4673,7 +4673,7 @@ describe("register: round-7 full-read findings (2026-09-29)", () => {
 describe("register: the prompt cache countdown", () => {
   const footer = async (kit: ReturnType<typeof load>) =>
     (await kit.hooks.get('ui.render:{"component":"SessionMode"}')!(kit.$, { props: { modes: [] } }, async (e: { props: { modes: string[] } }) => e)).props.modes as string[];
-  const turn = async (kit: ReturnType<typeof load>, id: string, model = "claude-opus-5-5") => {
+  const turn = async (kit: ReturnType<typeof load>, id: string, model = "claude-opus-5-6") => {
     await kit.hooks.get("turn.start")!(kit.$, { text: "x", turnId: id }, async (e: unknown) => e);
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, () => answeredBy(model)));
   };
@@ -4709,7 +4709,7 @@ describe("register: the prompt cache countdown", () => {
 
       // /jev names it too.
       const report = await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" }, async (e: unknown) => e);
-      assert.match(report.text, /prompt cache: opus-5-5 cold \(1h\)/);
+      assert.match(report.text, /prompt cache: opus-5-6 cold \(1h\)/);
     } finally {
       Date.now = realNow;
     }
@@ -4756,7 +4756,7 @@ describe("register: the prompt cache countdown", () => {
             kind: "stop",
             stopReason: "end_turn",
             usage: {
-              model: "claude-opus-5-5",
+              model: "claude-opus-5-6",
               input_tokens: 10,
               output_tokens: 50,
               cache_read_input_tokens: 1000,
@@ -4767,9 +4767,9 @@ describe("register: the prompt cache countdown", () => {
         }),
       );
       const summary = chunks.filter((c) => c.kind === "text").map((c) => c.text).join("");
-      assert.match(summary, /cache: opus-5-5 5:00 left \(5m, until 15:25\)/);
+      assert.match(summary, /cache: opus-5-6 5:00 left \(5m, until 15:25\)/);
       const report = await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" }, async (e: unknown) => e);
-      assert.match(report.text, /prompt cache: opus-5-5 5:00 left \(5m\)/);
+      assert.match(report.text, /prompt cache: opus-5-6 5:00 left \(5m\)/);
     } finally {
       Date.now = realNow;
     }
@@ -4788,7 +4788,7 @@ describe("register: the prompt cache countdown", () => {
       };
       const pass = async (e: unknown) => ({ passed: e });
       const desktop = await kit.hooks.get('ui.render:{"component":"AbovePrompt"}')!($ui, { surface: "desktop", props: {} }, pass);
-      assert.deepEqual(desktop, { component: "Text", props: { dimColor: true, children: ["cache 60:00 · opus-5-5"] } });
+      assert.deepEqual(desktop, { component: "Text", props: { dimColor: true, children: ["cache 60:00 · opus-5-6"] } });
       const terminal = await kit.hooks.get('ui.render:{"component":"AbovePrompt"}')!($ui, { surface: "terminal", props: {} }, pass);
       assert.ok("passed" in terminal);
       const survey = await kit.hooks.get('ui.render:{"component":"AbovePrompt"}')!($ui, { surface: "desktop", props: { hasSurvey: true } }, pass);
@@ -4803,7 +4803,7 @@ describe("register: the prompt cache countdown", () => {
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     await kit.hooks.get("turn.start")!(kit.$, { text: "quiet cache", turnId: "q1" }, async (e: unknown) => e);
     const chunks = await collect(
-      kit.hooks.get("turn.step")!(kit.$, { turnId: "q1", index: 0 }, () => answeredBy("claude-opus-5-5")),
+      kit.hooks.get("turn.step")!(kit.$, { turnId: "q1", index: 0 }, () => answeredBy("claude-opus-5-6")),
     );
     const summary = chunks.filter((c) => c.kind === "text").map((c) => c.text).join("");
     assert.doesNotMatch(summary, /cache:/);
@@ -4857,7 +4857,7 @@ describe("register: round-8 findings (2026-09-29)", () => {
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     for (let i = 0; i < 40; i++)
       for (const t of ["a", "b"])
-        await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: `f${i}${t}`, index: 0, agentId: `fork-${i}` }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-5")));
+        await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: `f${i}${t}`, index: 0, agentId: `fork-${i}` }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-6")));
     await kit.hooks.get("turn.start")!(kit.$, { text: "x", turnId: "m" }, async (e: unknown) => e);
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "m", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
     const snap = shared.store.get("session:sess-FK2") as { spawned: unknown[]; unrouted: unknown[] };
@@ -4871,13 +4871,13 @@ describe("register: round-8 findings (2026-09-29)", () => {
     a.setTier("opus", 0.95, 3);
     await a.hooks.get("turn.start")!(a.$, { text: "x", turnId: "d1" }, async (e: unknown) => e);
     await collect(a.hooks.get("turn.step")!(a.$, { turnId: "d1", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
-    await a.hooks.get("classic.SessionStart")!(a.$, { source: "resume", model: "claude-opus-5-5-20260901", context_tokens: 30_000 }, async (e: unknown) => e);
+    await a.hooks.get("classic.SessionStart")!(a.$, { source: "resume", model: "claude-opus-5-6-20260901", context_tokens: 30_000 }, async (e: unknown) => e);
     a.setContext(30_000);
     a.setTier("opus", 0.95, 3);
     let sent = "";
     await a.hooks.get("turn.start")!(a.$, { text: "y", turnId: "d2" }, async (e: unknown) => e);
     await collect(a.hooks.get("turn.step")!(a.$, { turnId: "d2", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
-    assert.equal(sent, "claude-opus-5-5");
+    assert.equal(sent, "claude-opus-5-6");
   });
 });
 
@@ -4897,13 +4897,13 @@ describe("register: a restored session model is checked against the engine's (20
     kit.setContext(null);
     await start(kit.$, { source: "clear" }, async (e: unknown) => e);
     shared.id = "sess-LA";
-    kit.setSessionModel("claude-opus-5-5");
+    kit.setSessionModel("claude-opus-5-6");
     kit.setContext(100_000);
     await start(kit.$, { source: "resume", context_tokens: 100_000 }, async (e: unknown) => e);
     kit.setTier("haiku", 0.6);
     let sent = "";
     await kit.hooks.get("turn.start")!(kit.$, { text: "implement cursor pagination", turnId: "l2" }, async (e: unknown) => e);
-    await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "l2", index: 0 }, (e: { model: string }) => ((sent = e.model ?? "claude-opus-5-5"), answeredBy(sent))));
+    await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "l2", index: 0 }, (e: { model: string }) => ((sent = e.model ?? "claude-opus-5-6"), answeredBy(sent))));
     assert.notEqual(sent, "claude-opus-5");
   });
   test("a second process on another model does not send the first one's placeholder", async () => {
@@ -4922,13 +4922,13 @@ describe("register: a restored session model is checked against the engine's (20
     g.__jevRouterLive = undefined;
     await new Promise((r) => setTimeout(r, 5));
     const b = load(env, shared);
-    b.setSessionModel("claude-sonnet-5-5");
+    b.setSessionModel("claude-sonnet-5-6");
     b.setContext(100_000);
     b.setTier("haiku", 0.6);
     await b.hooks.get("session.start")!(b.$, {}, async (e: unknown) => e);
     let sent = "";
     await b.hooks.get("turn.start")!(b.$, { text: "implement cursor pagination for reports", turnId: "p2" }, async (e: unknown) => e);
-    await collect(b.hooks.get("turn.step")!(b.$, { turnId: "p2", index: 0 }, (e: { model: string }) => ((sent = e.model ?? "claude-sonnet-5-5"), answeredBy(sent))));
+    await collect(b.hooks.get("turn.step")!(b.$, { turnId: "p2", index: 0 }, (e: { model: string }) => ((sent = e.model ?? "claude-sonnet-5-6"), answeredBy(sent))));
     assert.notEqual(sent, "claude-fable-5-2");
   });
 });
@@ -5004,9 +5004,9 @@ describe("register: round-9 findings (2026-09-29)", () => {
       const kit = load(env, shared);
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
       shared.id = "sess-SB";
-      kit.setSessionModel("claude-sonnet-5-5");
+      kit.setSessionModel("claude-sonnet-5-6");
       kit.setContext(100_000);
-      await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-5", context_tokens: 100_000 }, async (e: unknown) => e);
+      await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-6", context_tokens: 100_000 }, async (e: unknown) => e);
       kit.setTier("haiku", 0.5);
       let sent = "";
       await kit.hooks.get("turn.start")!(kit.$, { text: "rename this variable", turnId: "b1" }, async (e: unknown) => e);
@@ -5046,7 +5046,7 @@ describe("register: round-9 findings (2026-09-29)", () => {
     };
     await kit.hooks.get("turn.start")!(kit.$, { text: "implement it", turnId: "cr1" }, async (e: unknown) => e);
     const chunks = (await collect(
-      kit.hooks.get("turn.step")!(kit.$, { turnId: "cr1", index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-5")),
+      kit.hooks.get("turn.step")!(kit.$, { turnId: "cr1", index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-6")),
     )) as { kind: string; text?: string }[];
     const t = { text: chunks.filter((c) => c.kind === "text").map((c) => c.text).join("") };
     const first = t.text.split("\n")[0]!;
@@ -5088,7 +5088,7 @@ describe("register: round-10 findings (2026-09-29)", () => {
     kit.fail();
     await step("r1", "implement it");
     shared.id = "sess-RB10";
-    kit.setSessionModel("claude-opus-5-5");
+    kit.setSessionModel("claude-opus-5-6");
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", context_tokens: 30_000 }, async (e: unknown) => e);
     shared.id = "sess-RA10";
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", context_tokens: 30_000 }, async (e: unknown) => e);
@@ -5101,7 +5101,7 @@ describe("register: round-10 findings (2026-09-29)", () => {
   test("a ceiling lowered while an agent runs binds its later requests", async () => {
     const kit = load();
     kit.setTier("fable", 0.98, 3);
-    await kit.hooks.get("agent.spawn")!(kit.$, { tool_use_id: "tu1", prompt: "audit the code base carefully", description: "Audit", subagentType: "general-purpose", parentModel: "claude-opus-5-5", fork: false, background: true }, async (e: { model?: string }) => ({ model: e.model, agentId: "agent-c1" }));
+    await kit.hooks.get("agent.spawn")!(kit.$, { tool_use_id: "tu1", prompt: "audit the code base carefully", description: "Audit", subagentType: "general-purpose", parentModel: "claude-opus-5-6", fork: false, background: true }, async (e: { model?: string }) => ({ model: e.model, agentId: "agent-c1" }));
     const step = async (turnId: string) => {
       let sent: { effort?: string } = {};
       await collect(kit.hooks.get("turn.step")!(kit.$, { turnId, index: 0, agentId: "agent-c1", model: "claude-fable-5-2", effort: "high" }, (e: { model: string; effort?: string }) => ((sent = e), answeredBy(e.model))));
@@ -5174,7 +5174,7 @@ describe("register: round-10 driver findings (2026-09-29)", () => {
     const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.setTier("haiku", 0.95, 1);
-    const first = await stepOf(kit, "lo1", "rename foo to bar", "claude-opus-5-5", [`> ⚠️ not routed: ${"word ".repeat(250)}`, "more words", "\nand more"]);
+    const first = await stepOf(kit, "lo1", "rename foo to bar", "claude-opus-5-6", [`> ⚠️ not routed: ${"word ".repeat(250)}`, "more words", "\nand more"]);
     assert.equal(first.sent, "claude-haiku-5-5");
     assert.match(first.out, /^> ✳️ haiku · /);
     const status = (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" }, async () => ({ text: "passed through" }))) as { text: string };
@@ -5196,7 +5196,7 @@ describe("register: round-10 driver findings (2026-09-29)", () => {
       kit.$.http.fetch = async () => {
         throw thrown;
       };
-      const { out } = await stepOf(kit, "rj1", "implement it", "claude-opus-5-5");
+      const { out } = await stepOf(kit, "rj1", "implement it", "claude-opus-5-6");
       assert.doesNotMatch(out, /undefined|\[object Object\]/);
       assert.match(out, /request failed: unknown error/);
     }
@@ -5225,7 +5225,7 @@ describe("register: off-contract spawn fields and chunks (2026-09-29)", () => {
           yield null;
           yield { kind: "text", index: 0, text: undefined, ref: 1 };
           yield { kind: "text", index: 0, text: "ok", ref: 2 };
-          yield { kind: "stop", stopReason: "end_turn", usage: { model: "claude-opus-5-5", input_tokens: 1 } };
+          yield { kind: "stop", stopReason: "end_turn", usage: { model: "claude-opus-5-6", input_tokens: 1 } };
         })(),
       ),
     )) as ({ kind: string; text?: unknown } | null)[];
@@ -5275,17 +5275,17 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
       kit.setSessionModel("claude-fable-5-2");
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
       shared.id = "sess-RA";
-      kit.setSessionModel("claude-opus-5-5[1m]");
+      kit.setSessionModel("claude-opus-5-6[1m]");
       kit.setContext(305_425);
       await start(kit.$, { source: "fork", context_tokens: 305_425 }, async (e: unknown) => e);
-      await turnOn(kit, "a1", "yes", "claude-opus-5-5[1m]");
+      await turnOn(kit, "a1", "yes", "claude-opus-5-6[1m]");
       if (!direct) {
         shared.id = "sess-RB";
-        kit.setSessionModel("claude-sonnet-5-5");
+        kit.setSessionModel("claude-sonnet-5-6");
         kit.setContext(21_694);
         await start(kit.$, { source: "resume", context_tokens: 21_694 }, async (e: unknown) => e);
         kit.setTier("sonnet", 0.84, 1);
-        await turnOn(kit, "b1", "help me plan the architecture for multi-tenant billing", "claude-sonnet-5-5");
+        await turnOn(kit, "b1", "help me plan the architecture for multi-tenant billing", "claude-sonnet-5-6");
       }
       shared.id = "sess-RA";
       kit.setSessionModel("claude-fable-5-2");
@@ -5300,14 +5300,14 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
     const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined, JEV_ROUTER_EXCLUDE: "haiku,sonnet,opus" };
     const shared = { store: new Map<string, unknown>(), id: "sess-L0" };
     let kit = load(env, shared);
-    kit.setSessionModel("claude-opus-5-5");
+    kit.setSessionModel("claude-opus-5-6");
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     shared.id = "sess-LA";
-    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-5" }, async (e: unknown) => e);
-    await turnOn(kit, "a1", "yes", "claude-opus-5-5");
+    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-6" }, async (e: unknown) => e);
+    await turnOn(kit, "a1", "yes", "claude-opus-5-6");
     shared.id = "sess-LB";
-    kit.setSessionModel("claude-sonnet-5-5");
-    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-sonnet-5-5" }, async (e: unknown) => e);
+    kit.setSessionModel("claude-sonnet-5-6");
+    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-sonnet-5-6" }, async (e: unknown) => e);
     shared.id = "sess-LA";
     kit.setSessionModel("claude-opus-5");
     kit.setContext(394_418);
@@ -5321,7 +5321,7 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.setTier("fable", 0.91, 3);
     const { sent } = await turnOn(kit, "a2", "use haiku", "claude-opus-5");
-    assert.notEqual(sent, "claude-opus-5-5");
+    assert.notEqual(sent, "claude-opus-5-6");
   });
 
   test("an answering model id a snapshot could not hold is not adopted", async () => {
@@ -5333,11 +5333,11 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "o1", index: 0 }, () =>
       (async function* () {
         yield { kind: "text", index: 0, text: "ok", ref: 1 };
-        yield { kind: "stop", stopReason: "end_turn", usage: { model: "claude-opus-5-5\u0001x", input_tokens: 10 } };
+        yield { kind: "stop", stopReason: "end_turn", usage: { model: "claude-opus-5-6\u0001x", input_tokens: 10 } };
       })(),
     ));
     kit.setTier("haiku", 0.5, 2);
-    await turnOn(kit, "o2", "now rename foo", "claude-opus-5-5");
+    await turnOn(kit, "o2", "now rename foo", "claude-opus-5-6");
     const { unpack } = await import("../hooks/persist.ts");
     assert.notEqual(unpack(shared.store.get("session:sess-OD")), null);
   });
@@ -5346,7 +5346,7 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
     const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.setTier("sonnet", 0.95, 2);
-    const { out } = await turnOn(kit, "ls1", "rename foo to bar", "claude-opus-5-5", ["> ✳️ fable · xhigh · kept fable: sonnet costs $2.03 vs $0.11 · 0ms", "word ", " more"], false);
+    const { out } = await turnOn(kit, "ls1", "rename foo to bar", "claude-opus-5-6", ["> ✳️ fable · xhigh · kept fable: sonnet costs $2.03 vs $0.11 · 0ms", "word ", " more"], false);
     assert.match(out, /^> ✳️ sonnet · /);
   });
 
@@ -5375,7 +5375,7 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
       kit.$.http.fetch = async () => {
         throw thrown;
       };
-      const { out } = await turnOn(kit, "nn1", "implement it", "claude-opus-5-5");
+      const { out } = await turnOn(kit, "nn1", "implement it", "claude-opus-5-6");
       assert.match(out, /request failed: unknown error/, String(thrown));
     }
   });
@@ -5386,19 +5386,19 @@ describe("register: the live-model check reads only a model it can name (2026-09
     test(`a warm placeholder holds when the engine reports ${live}`, async () => {
       const shared = { store: new Map<string, unknown>(), id: "sess-LV" };
       const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined }, shared);
-      kit.setSessionModel("claude-opus-5-5");
+      kit.setSessionModel("claude-opus-5-6");
       kit.setContext(150_000);
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
       kit.fail();
       await kit.hooks.get("turn.start")!(kit.$, { text: "implement it", turnId: "lv1" }, async (e: unknown) => e);
-      await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "lv1", index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-5")));
+      await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "lv1", index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-6")));
       await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", context_tokens: 150_000 }, async (e: unknown) => e);
       kit.setSessionModel(live);
       kit.setTier("sonnet", 0.55, 2);
       let sent = "";
       await kit.hooks.get("turn.start")!(kit.$, { text: "now the next part", turnId: "lv2" }, async (e: unknown) => e);
       await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "lv2", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
-      assert.equal(sent, "claude-opus-5-5");
+      assert.equal(sent, "claude-opus-5-6");
     });
 });
 
@@ -5428,33 +5428,33 @@ describe("register: model spellings (2026-09-29)", () => {
     kit.setSessionModel("opusplan");
     kit.setContext(120_000);
     kit.setTier("sonnet", 0.6, 2);
-    const t1 = await stepWith(kit, "op1", "implement cursor pagination", "claude-sonnet-5-5");
-    assert.equal(t1.sent, "claude-sonnet-5-5");
+    const t1 = await stepWith(kit, "op1", "implement cursor pagination", "claude-sonnet-5-6");
+    assert.equal(t1.sent, "claude-sonnet-5-6");
     assert.doesNotMatch(t1.line, /kept opus/);
   });
 
-  for (const spelling of ["claude-sonnet-5-5@20260901", "us.anthropic.claude-sonnet-5-5-v1:0"])
+  for (const spelling of ["claude-sonnet-5-6@20260901", "us.anthropic.claude-sonnet-5-6-v1:0"])
     test(`a provider's spelling in usage (${spelling}) keeps the turn routed, so /jev tiers off applies`, async () => {
       const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined, JEV_ROUTER_PRICE_CHECK: "0" });
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
       kit.setContext(20_000);
       kit.setTier("sonnet", 0.96, 2);
-      const t1 = await stepWith(kit, "us1", "plan it", "claude-opus-5-5", spelling);
-      assert.equal(t1.sent, "claude-sonnet-5-5");
+      const t1 = await stepWith(kit, "us1", "plan it", "claude-opus-5-6", spelling);
+      assert.equal(t1.sent, "claude-sonnet-5-6");
       await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "tiers off sonnet" }, async (e: unknown) => e);
       kit.setTier("fable", 0.32, 2);
-      const t2 = await stepWith(kit, "us2", "and the next part", "claude-opus-5-5");
+      const t2 = await stepWith(kit, "us2", "and the next part", "claude-opus-5-6");
       assert.ok(!t2.sent.includes("sonnet"), t2.sent);
     });
 
   test("a kept turn goes out in the engine's own spelling", async () => {
     const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setSessionModel("claude-opus-5-5[1m]");
+    kit.setSessionModel("claude-opus-5-6[1m]");
     kit.setContext(120_000);
     kit.setTier("sonnet", 0.6, 2);
-    const t1 = await stepWith(kit, "sp1", "implement it", "claude-opus-5-5");
-    assert.equal(t1.sent, "claude-opus-5-5");
+    const t1 = await stepWith(kit, "sp1", "implement it", "claude-opus-5-6");
+    assert.equal(t1.sent, "claude-opus-5-6");
   });
 });
 
@@ -5482,8 +5482,8 @@ describe("register: a tier's own alias stands for its model (2026-09-29)", () =>
       kit.setContext(120_000);
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
       kit.setTier("sonnet", 0.6, 2);
-      const t = await stepOn(kit, "al1", "implement it", "claude-opus-5-5");
-      assert.equal(t.sent, "claude-opus-5-5");
+      const t = await stepOn(kit, "al1", "implement it", "claude-opus-5-6");
+      assert.equal(t.sent, "claude-opus-5-6");
       assert.match(t.line, /kept opus/);
     });
   test("a hold on a version guessed from `opus` goes out as the engine's own Opus", async () => {
@@ -5542,7 +5542,7 @@ describe("register: a tier's own alias stands for its model (2026-09-29)", () =>
       await b.hooks.get("session.start")!(b.$, {}, async (e: unknown) => e);
       b.setTier("opus", 0.9, 2);
       const t3 = await stepOn(b, "rr3", "and the next part", "claude-opus-4-1");
-      assert.equal(t3.sent, "claude-opus-5-5", "the routed Opus is warm; the engine's older one is not");
+      assert.equal(t3.sent, "claude-opus-5-6", "the routed Opus is warm; the engine's older one is not");
     });
   test("after a resume naming `opus`, a held turn goes out as the engine's own Opus", async () => {
     // A process started by the resume itself: no session.start first.
@@ -5561,20 +5561,20 @@ describe("register: a tier's own alias stands for its model (2026-09-29)", () =>
       kit.setContext(120_000);
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
       kit.setTier("opus", 0.95, 2);
-      await stepOn(kit, "sg1", "implement it", "claude-opus-5-5");
+      await stepOn(kit, "sg1", "implement it", "claude-opus-5-6");
       kit.setSessionModel("claude-opus-5");
       kit.setTier(tier, 0.95, 3);
       const t2 = await stepOn(kit, "sg2", "refactor the parser across files", "claude-opus-5");
-      assert.equal(t2.sent, "claude-opus-5-5", "the warm Opus, not a cold older one");
+      assert.equal(t2.sent, "claude-opus-5-6", "the warm Opus, not a cold older one");
     });
   test("a provider's spelling of the session model is not priced as a switch to itself", async () => {
     const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined });
-    kit.setSessionModel("claude-opus-5-5@20260901");
+    kit.setSessionModel("claude-opus-5-6@20260901");
     kit.setContext(120_000);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.setTier("opus", 0.9, 2);
-    const t = await stepOn(kit, "vx1", "plan it", "claude-opus-5-5@20260901");
-    assert.equal(t.sent, "claude-opus-5-5@20260901");
+    const t = await stepOn(kit, "vx1", "plan it", "claude-opus-5-6@20260901");
+    assert.equal(t.sent, "claude-opus-5-6@20260901");
     assert.doesNotMatch(t.line, /kept claude/);
   });
 });
@@ -5785,7 +5785,7 @@ describe("register: plan and catalog (2026-10-21)", () => {
       { JEV_ROUTER_CATALOG: undefined },
       file({
         models: {
-          "claude-opus-5-5": {
+          "claude-opus-5-6": {
             line: "opus",
             price: { input: 40, write5m: 50, write1h: 80, read: 2, output: 200 },
           },
@@ -5793,14 +5793,14 @@ describe("register: plan and catalog (2026-10-21)", () => {
       }),
     );
     assert.match(await report(kit), /catalog\s+fetched/);
-    assert.equal(priceOfModel("claude-opus-5-5")?.output, 200);
+    assert.equal(priceOfModel("claude-opus-5-6")?.output, 200);
     assert.equal(ladderPrice("opus").input, 40);
   });
 
   test("a catalog that cannot be fetched leaves the built-in tables and says so", async () => {
     const kit = await started({ JEV_ROUTER_CATALOG: undefined }, "down");
     assert.match(await report(kit), /catalog\s+none, the built-in tables answer · HTTP 503/);
-    assert.equal(priceOfModel("claude-opus-5-5")?.output, 20);
+    assert.equal(priceOfModel("claude-opus-5-6")?.output, 20);
   });
 
   test("a catalog still on its way does not hold the session up", async () => {
@@ -5848,8 +5848,8 @@ describe("register: the model list (2026-10-21)", () => {
   const current = () => ({
     data: [
       listed("claude-haiku-5-5", "haiku", "2026-10-07T00:00:00Z"),
-      listed("claude-sonnet-5-5", "sonnet", "2026-09-28T00:00:00Z"),
-      listed("claude-opus-5-5", "opus", "2026-09-21T00:00:00Z"),
+      listed("claude-sonnet-5-6", "sonnet", "2026-09-28T00:00:00Z"),
+      listed("claude-opus-5-6", "opus", "2026-09-21T00:00:00Z"),
       listed("claude-fable-5-2", "fable", "2026-09-01T00:00:00Z"),
     ],
     has_more: false,
@@ -5880,7 +5880,7 @@ describe("register: the model list (2026-10-21)", () => {
     await collect(
       kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string; effort: string }) => {
         sent = e;
-        return answeredBy(e.model ?? "claude-opus-5-5");
+        return answeredBy(e.model ?? "claude-opus-5-6");
       }),
     );
     return sent;
@@ -5940,7 +5940,7 @@ describe("register: the model list (2026-10-21)", () => {
       withNewOpus(),
       catalogWithOpus6,
     );
-    assert.match(await report(kit), /models\s+fetched · opus: claude-opus-5-5 → claude-opus-6/);
+    assert.match(await report(kit), /models\s+fetched · opus: claude-opus-5-6 → claude-opus-6/);
     kit.setTier("opus", 0.95, 2);
     // Nothing is warm yet, so the move to the new model has no cache to cost.
     kit.setContext(null);
@@ -5950,26 +5950,26 @@ describe("register: the model list (2026-10-21)", () => {
     // Mid-session, with a warm cache on the old model, moving costs a rewrite and the price check holds it.
     const warm = await started({ ANTHROPIC_API_KEY: "k", JEV_ROUTER_CATALOG: undefined }, withNewOpus(), catalogWithOpus6);
     warm.setTier("opus", 0.95, 2);
-    assert.equal((await turn(warm, "m1b")).model, "claude-opus-5-5");
+    assert.equal((await turn(warm, "m1b")).model, "claude-opus-5-6");
   });
 
   test("a newer opus with no price is left alone, and /jev says it is out", async () => {
     const kit = await started({ ANTHROPIC_API_KEY: "k" }, withNewOpus());
-    assert.match(await report(kit), /claude-opus-6 is out but has no price yet; staying on claude-opus-5-5/);
+    assert.match(await report(kit), /claude-opus-6 is out but has no price yet; staying on claude-opus-5-6/);
     kit.setTier("opus", 0.95, 2);
-    assert.equal((await turn(kit, "m2")).model, "claude-opus-5-5");
+    assert.equal((await turn(kit, "m2")).model, "claude-opus-5-6");
   });
 
   test("an effort the model does not accept is not sent", async () => {
     const data = current().data.map((m) =>
-      m.id === "claude-sonnet-5-5"
+      m.id === "claude-sonnet-5-6"
         ? { ...m, capabilities: { effort: { supported: true, low: yes, medium: yes, high: yes, max: yes, xhigh: null } } }
         : m,
     );
     const kit = await started({ ANTHROPIC_API_KEY: "k", JEV_ROUTER_CEILING: "max" }, { ...current(), data });
     kit.setTier("sonnet", 0.95, 3);
     const sent = await turn(kit, "m3");
-    assert.equal(sent.model, "claude-sonnet-5-5");
+    assert.equal(sent.model, "claude-sonnet-5-6");
     assert.equal(sent.effort, "high", "xhigh is not one of sonnet's levels");
   });
 
@@ -5979,7 +5979,7 @@ describe("register: the model list (2026-10-21)", () => {
     assert.match(r, /models\s+none, the built-in tables answer · HTTP 401/);
     assert.ok(!r.includes("sk-ant-secret"));
     kit.setTier("opus", 0.95, 2);
-    assert.equal((await turn(kit, "m4")).model, "claude-opus-5-5");
+    assert.equal((await turn(kit, "m4")).model, "claude-opus-5-6");
   });
 });
 
@@ -6018,7 +6018,7 @@ describe("register: 2631-router and a chain of providers", () => {
     const chunks = await collect(
       kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string; effort: string }) => {
         sent = e;
-        return answeredBy(e.model ?? "claude-opus-5-5");
+        return answeredBy(e.model ?? "claude-opus-5-6");
       }),
     );
     return { sent, text: chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join("") };
@@ -6050,7 +6050,7 @@ describe("register: 2631-router and a chain of providers", () => {
     // The server's `confidence` says 0.99 on everything; from probabilities, 0.5 of 4 tiers is 33%.
     kit.setTier("haiku", 0.5, 0, 0.9);
     const t = await turn(kit, "l4");
-    assert.equal(t.sent.model, "claude-sonnet-5-5", "33% from probabilities does not clear a 75% bar");
+    assert.equal(t.sent.model, "claude-sonnet-5-6", "33% from probabilities does not clear a 75% bar");
     assert.match(t.text, /kept sonnet: 2631-router 33% on haiku, needs 75%/);
   });
 
@@ -6061,7 +6061,7 @@ describe("register: 2631-router and a chain of providers", () => {
     // 0.97 of 4 tiers -> (4 * 0.97 - 1) / 3 = 0.96 -> 96%.
     kit.setTier("opus", 0.97, 2, 0.9);
     const t = await turn(kit, "l6");
-    assert.equal(t.sent.model, "claude-opus-5-5");
+    assert.equal(t.sent.model, "claude-opus-5-6");
     assert.match(t.text, /opus · high · 2631-router 96%/);
   });
 
@@ -6162,7 +6162,7 @@ describe("register: OpenRouter's Decisions API (2026-10-21)", () => {
     const chunks = await collect(
       kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string; effort: string }) => {
         sent = e;
-        return answeredBy(e.model ?? "claude-opus-5-5");
+        return answeredBy(e.model ?? "claude-opus-5-6");
       }),
     );
     return { sent, text: chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join("") };
@@ -6190,7 +6190,7 @@ describe("register: OpenRouter's Decisions API (2026-10-21)", () => {
     await turn(kit, "d3");
     kit.setTier("opus", 0.97, 2, 0.9);
     const t = await turn(kit, "d4");
-    assert.equal(t.sent.model, "claude-opus-5-5");
+    assert.equal(t.sent.model, "claude-opus-5-6");
     assert.match(t.text, /opus · .* · pplx-decider-v1\.2 96%/);
   });
 
@@ -6219,7 +6219,7 @@ describe("register: a bar for each decision model (2026-10-21)", () => {
     const chunks = await collect(
       kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string }) => {
         sent = e;
-        return answeredBy(e.model ?? "claude-opus-5-5");
+        return answeredBy(e.model ?? "claude-opus-5-6");
       }),
     );
     return { sent, text: chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join("") };
@@ -6235,32 +6235,32 @@ describe("register: a bar for each decision model (2026-10-21)", () => {
 
   test("without a bar of its own the session's holds 60% under 75%", async () => {
     const t = await moveToOpus(await started());
-    assert.equal(t.sent.model, "claude-sonnet-5-5");
+    assert.equal(t.sent.model, "claude-sonnet-5-6");
     assert.match(t.text, /kept sonnet: microsoft-decision-1 60% on opus, needs 75%/);
   });
 
   test("JEV_ROUTER_DECIDER_BARS gives that model its own, and /jev says so", async () => {
     const kit = await started({ JEV_ROUTER_DECIDER_BARS: "microsoft-decision-1=0.5" });
     const t = await moveToOpus(kit);
-    assert.equal(t.sent.model, "claude-opus-5-5");
+    assert.equal(t.sent.model, "claude-opus-5-6");
     assert.match(await report(kit), /bars\s+microsoft-decision-1 50% \(the bar above applies to any other\)/);
   });
 
   test("the catalog can set it for everyone, and a bar of your own for every decider keeps that out", async () => {
     const catalog = { schema: 1, updated: "2026-10-21", models: {}, plans: {}, deciders: {}, bars: { "microsoft/microsoft-decision-1": 0.5 } };
     const used = await started({ JEV_ROUTER_CATALOG: undefined }, catalog);
-    assert.equal((await moveToOpus(used)).sent.model, "claude-opus-5-5");
+    assert.equal((await moveToOpus(used)).sent.model, "claude-opus-5-6");
     const yours = await started({ JEV_ROUTER_CATALOG: undefined, JEV_ROUTER_STICKY_CONFIDENCE: "0.8" }, catalog);
-    assert.equal((await moveToOpus(yours)).sent.model, "claude-sonnet-5-5", "you set a bar for all: the catalog's recommendation stays out");
+    assert.equal((await moveToOpus(yours)).sent.model, "claude-sonnet-5-6", "you set a bar for all: the catalog's recommendation stays out");
     const named = await started({ JEV_ROUTER_CATALOG: undefined, JEV_ROUTER_STICKY_CONFIDENCE: "0.8", JEV_ROUTER_DECIDER_BARS: "microsoft-decision-1=0.5" }, catalog);
-    assert.equal((await moveToOpus(named)).sent.model, "claude-opus-5-5", "a bar you name for the model is always yours");
+    assert.equal((await moveToOpus(named)).sent.model, "claude-opus-5-6", "a bar you name for the model is always yours");
   });
 
   test("/jev sticky is the person's word for every decider", async () => {
     const kit = await started({ JEV_ROUTER_DECIDER_BARS: "microsoft-decision-1=0.5" });
     await jev(kit, "sticky 0.9");
     const t = await moveToOpus(kit);
-    assert.equal(t.sent.model, "claude-sonnet-5-5");
+    assert.equal(t.sent.model, "claude-sonnet-5-6");
     assert.doesNotMatch(await report(kit), /bars\s/);
   });
 
@@ -6281,7 +6281,7 @@ describe("register: the ledger, verdicts and /jev stats (2026-10-25)", () => {
     (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args })).text as string;
   async function turn(kit: Kit, id: string, text = "implement it") {
     await kit.hooks.get("turn.start")!(kit.$, { text, turnId: id }, async (e: unknown) => e);
-    await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-5")));
+    await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-6")));
   }
   const ledger = async (kit: Kit) => {
     const store = (kit.$ as unknown as { store: { keys: () => Promise<string[]>; get: (k: string) => Promise<unknown> } }).store;
@@ -6343,7 +6343,7 @@ describe("register: the ledger, verdicts and /jev stats (2026-10-25)", () => {
     async function* paused() {
       yield { kind: "text", index: 0, text: "reply", ref: 1 };
       await gate;
-      yield { kind: "stop", stopReason: "end_turn", usage: usage("claude-opus-5-5"), ref: 2 };
+      yield { kind: "stop", stopReason: "end_turn", usage: usage("claude-opus-5-6"), ref: 2 };
       return { stopReason: "end_turn" };
     }
     const stream = collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "s1", index: 0 }, paused));

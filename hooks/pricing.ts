@@ -102,6 +102,7 @@ const FABLE_5_0: Price = { ...FABLE_5_1, read: 1 };
 
 // First match wins, so a longer id goes above the prefix it starts with.
 const OTHER_PRICE: readonly (readonly [string, Price])[] = [
+  ["claude-opus-5-6", PRICE.opus],
   ["claude-opus-5-5", PRICE.opus],
   ["claude-opus-5", { input: 5, write5m: 6.25, write1h: 10, read: 0.5, output: 25 }],
   // Opus 4 and 4.1, and Opus 4's dated id: three times the later 4.x price.
@@ -109,6 +110,7 @@ const OTHER_PRICE: readonly (readonly [string, Price])[] = [
   ["claude-opus-4-1", OPUS_4_0],
   ["claude-opus-4-2025", OPUS_4_0],
   ["claude-opus-4", { input: 5, write5m: 6.25, write1h: 10, read: 0.5, output: 25 }],
+  ["claude-sonnet-5-6", PRICE.sonnet],
   ["claude-sonnet-5-5", PRICE.sonnet],
   ["claude-sonnet-5", SONNET_5_0],
   ["claude-sonnet-4", { input: 3, write5m: 3.75, write1h: 6, read: 0.3, output: 15 }],
@@ -255,12 +257,14 @@ export function effortKeepsCache(model: string): boolean {
     .replace(/-v\d+(?::\d+)?$/, "")
     .replace(/@\d{8}$/, "")
     .replace(/-\d{8}$/, "");
-  if (bedrock) return ["claude-fable-5-1", "claude-mythos-5-1", "claude-opus-5-5"].includes(id);
+  if (bedrock) return ["claude-fable-5-1", "claude-mythos-5-1", "claude-opus-5-6", "claude-opus-5-5"].includes(id);
   return [
     "claude-fable-5-1",
     "claude-mythos-5-1",
+    "claude-opus-5-6",
     "claude-opus-5-5",
     "claude-opus-5",
+    "claude-sonnet-5-6",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",
   ].includes(id);

@@ -51,9 +51,9 @@ describe("pricing", () => {
   });
 
   test("Sonnet 5 reads its cache at a tenth, not Sonnet 5.5's twentieth", () => {
-    assert.equal(priceOfModel("claude-sonnet-5-5")?.read, 0.1);
+    assert.equal(priceOfModel("claude-sonnet-5-6")?.read, 0.1);
     assert.equal(priceOfModel("claude-sonnet-5")?.read, 0.2);
-    assert.equal(priceOfModel("claude-sonnet-5-5@20260901"), PRICE.sonnet);
+    assert.equal(priceOfModel("claude-sonnet-5-6@20260901"), PRICE.sonnet);
   });
 
   test("a dated id, a ladder id and the session model all price", () => {
@@ -64,7 +64,7 @@ describe("pricing", () => {
     assert.equal(priceOfModel("claude-haiku-5"), null);
     assert.equal(priceOfModel("claude-haiku-5-6"), null);
     assert.equal(priceOfModel("claude-fable-5-2"), PRICE.fable);
-    assert.equal(priceOfModel("claude-opus-5-5"), PRICE.opus);
+    assert.equal(priceOfModel("claude-opus-5-6"), PRICE.opus);
     assert.equal(priceOfModel("claude-opus-5")?.read, 0.5);
     assert.equal(priceOfModel("<synthetic>"), null);
   });
@@ -177,8 +177,8 @@ describe("pricing", () => {
   });
 
   test("the engine's [1m] suffix does not make a different model", () => {
-    assert.equal(baseModel("claude-opus-5-5[1m]"), "claude-opus-5-5");
-    assert.equal(baseModel("claude-opus-5-5"), "claude-opus-5-5");
+    assert.equal(baseModel("claude-opus-5-6[1m]"), "claude-opus-5-6");
+    assert.equal(baseModel("claude-opus-5-6"), "claude-opus-5-6");
     assert.equal(baseModel("claude-sonnet-5[1m]"), "claude-sonnet-5");
   });
 
@@ -205,7 +205,7 @@ describe("pricing: older models sharing a prefix (2026-09-28)", () => {
     assert.equal(priceOfModel("claude-opus-4-8")?.input, 5);
   });
   test("Sonnet 5.5 is priced like the ladder's Sonnet", () => {
-    assert.deepEqual(priceOfModel("claude-sonnet-5-5"), PRICE.sonnet);
+    assert.deepEqual(priceOfModel("claude-sonnet-5-6"), PRICE.sonnet);
   });
 });
 
@@ -222,10 +222,10 @@ describe("usd: the places follow the rounded figure (2026-09-28)", () => {
 
 describe("pricing: Bedrock and Vertex ids (2026-09-29)", () => {
   test("priced by the model id inside", () => {
-    assert.deepEqual(priceOfModel("us.anthropic.claude-opus-5-5-v1:0"), PRICE.opus);
+    assert.deepEqual(priceOfModel("us.anthropic.claude-opus-5-6-v1:0"), PRICE.opus);
     assert.equal(priceOfModel("anthropic.claude-haiku-4-5")?.input, 1);
     assert.deepEqual(priceOfModel("anthropic.claude-haiku-5-5"), PRICE.haiku);
-    assert.deepEqual(priceOfModel("claude-sonnet-5-5@20260901"), PRICE.sonnet);
+    assert.deepEqual(priceOfModel("claude-sonnet-5-6@20260901"), PRICE.sonnet);
   });
 });
 
@@ -251,8 +251,8 @@ describe("round-4 audit (2026-09-29)", () => {
 describe("baseModel: linear, same answers (2026-09-29)", () => {
   test("strips the engine's suffix as before", async () => {
     const { baseModel } = await import("../hooks/pricing.ts");
-    assert.equal(baseModel("claude-opus-5-5[1m]"), "claude-opus-5-5");
-    assert.equal(baseModel("claude-opus-5-5"), "claude-opus-5-5");
+    assert.equal(baseModel("claude-opus-5-6[1m]"), "claude-opus-5-6");
+    assert.equal(baseModel("claude-opus-5-6"), "claude-opus-5-6");
     assert.equal(baseModel("a[b[c]"), "a");
     assert.equal(baseModel("a]b[c]"), "a]b");
     assert.equal(baseModel("x[]"), "x");
@@ -316,7 +316,7 @@ describe("the catalog overlay", () => {
 
 describe("effortKeepsCache", () => {
   test("models with per-message effort keep the cache across an effort change", () => {
-    for (const id of ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-5[1m]", "claude-sonnet-5-5@20261001", "CLAUDE-HAIKU-5-5"])
+    for (const id of ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-6[1m]", "claude-sonnet-5-6@20261001", "CLAUDE-HAIKU-5-5"])
       assert.equal(effortKeepsCache(id), true, id);
   });
 
@@ -325,10 +325,10 @@ describe("effortKeepsCache", () => {
       assert.equal(effortKeepsCache(id), false, id);
   });
 
-  test("on Bedrock only Fable 5.1, Mythos 5.1 and Opus 5.5 have it", () => {
-    assert.equal(effortKeepsCache("anthropic.claude-opus-5-5"), true);
-    assert.equal(effortKeepsCache("us.anthropic.claude-opus-5-5-v1:0"), true);
-    assert.equal(effortKeepsCache("anthropic.claude-sonnet-5-5"), false);
+  test("on Bedrock only Fable 5.1, Mythos 5.1 and Opus 5.6 have it", () => {
+    assert.equal(effortKeepsCache("anthropic.claude-opus-5-6"), true);
+    assert.equal(effortKeepsCache("us.anthropic.claude-opus-5-6-v1:0"), true);
+    assert.equal(effortKeepsCache("anthropic.claude-sonnet-5-6"), false);
     assert.equal(effortKeepsCache("anthropic.claude-haiku-5-5"), false);
   });
 });

@@ -269,7 +269,7 @@ describe("jev", () => {
 describe("label", () => {
   const decision = {
     tier: "opus" as const,
-    model: "claude-opus-5-5",
+    model: "claude-opus-5-6",
     effort: "high" as const,
     confidence: 0.9,
   };
@@ -343,7 +343,7 @@ describe("shortError", () => {
 });
 
 describe("audit regressions (2026-09-28)", () => {
-  const d = { tier: "opus" as const, model: "claude-opus-5-5", effort: "medium" as const, confidence: 0 };
+  const d = { tier: "opus" as const, model: "claude-opus-5-6", effort: "medium" as const, confidence: 0 };
   test("a named tier or a failed Jev call is not shown as 0% sure", () => {
     assert.equal(labelOf({ ...d, forced: true }, true), "jev: opus, medium effort");
     assert.equal(labelOf({ ...d, jevFailed: "timed out after 1500ms" }, true), "jev: opus, medium effort");
@@ -429,7 +429,7 @@ describe("round-4 audit (2026-09-29)", () => {
 
 describe("the footer's doubt follows the continued flag (2026-09-29)", () => {
   test("a notification Jev was asked about shows its doubt; one that continued does not", () => {
-    const d = { tier: "opus" as const, model: "claude-opus-5-5", effort: "high" as const, confidence: 0.3 };
+    const d = { tier: "opus" as const, model: "claude-opus-5-6", effort: "high" as const, confidence: 0.3 };
     assert.equal(labelOf(d, true, "notify"), "jev: opus, high effort, only 30% sure");
     assert.equal(labelOf(d, true, "notify", true), "jev: opus, high effort");
   });

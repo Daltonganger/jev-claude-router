@@ -55,23 +55,23 @@ describe("prompt cache countdown", () => {
 
   test("each response sets its model's mark; other warm models stay", () => {
     let marks: readonly CacheMark[] = [];
-    marks = noteCache(marks, 1_000, { model: "claude-opus-5-5", ephemeral_1h_input_tokens: 100 }, "1h");
+    marks = noteCache(marks, 1_000, { model: "claude-opus-5-6", ephemeral_1h_input_tokens: 100 }, "1h");
     marks = noteCache(marks, 2_000, { model: "claude-haiku-5-5", ephemeral_5m_input_tokens: 100 }, "1h");
-    assert.deepEqual(marks.map((m) => m.model), ["claude-haiku-5-5", "claude-opus-5-5"]);
+    assert.deepEqual(marks.map((m) => m.model), ["claude-haiku-5-5", "claude-opus-5-6"]);
     // A read on opus later renews opus at its own 1h lifetime, spelled with a date.
-    marks = noteCache(marks, 3_000, { model: "claude-opus-5-5-20261101", cache_read_input_tokens: 100 }, "5m");
-    assert.deepEqual(currentMark(marks), { model: "claude-opus-5-5-20261101", at: 3_000, ttl: "1h" });
+    marks = noteCache(marks, 3_000, { model: "claude-opus-5-6-20261101", cache_read_input_tokens: 100 }, "5m");
+    assert.deepEqual(currentMark(marks), { model: "claude-opus-5-6-20261101", at: 3_000, ttl: "1h" });
     assert.equal(marks.length, 2);
     // Haiku expired by then: dropped at the next response.
-    marks = noteCache(marks, 3_000 + 6 * MIN, { model: "claude-opus-5-5", cache_read_input_tokens: 1 }, "1h");
-    assert.deepEqual(marks.map((m) => m.model), ["claude-opus-5-5"]);
+    marks = noteCache(marks, 3_000 + 6 * MIN, { model: "claude-opus-5-6", cache_read_input_tokens: 1 }, "1h");
+    assert.deepEqual(marks.map((m) => m.model), ["claude-opus-5-6"]);
   });
 
   test("a response that touched no cache, or names no model, changes nothing", () => {
-    const marks: readonly CacheMark[] = [{ model: "claude-opus-5-5", at: 1, ttl: "1h" }];
-    assert.equal(noteCache(marks, 5, { model: "claude-opus-5-5", cache_read_input_tokens: 0 }, "1h"), marks);
+    const marks: readonly CacheMark[] = [{ model: "claude-opus-5-6", at: 1, ttl: "1h" }];
+    assert.equal(noteCache(marks, 5, { model: "claude-opus-5-6", cache_read_input_tokens: 0 }, "1h"), marks);
     assert.equal(noteCache(marks, 5, { model: "", cache_read_input_tokens: 5 }, "1h"), marks);
-    assert.equal(noteCache(marks, Number.NaN, { model: "claude-opus-5-5", cache_read_input_tokens: 5 }, "1h"), marks);
+    assert.equal(noteCache(marks, Number.NaN, { model: "claude-opus-5-6", cache_read_input_tokens: 5 }, "1h"), marks);
   });
 
   test("the clock and the labels", () => {
@@ -81,7 +81,7 @@ describe("prompt cache countdown", () => {
     assert.equal(clockText(0), "0:00");
     assert.equal(clockText(-5), "0:00");
 
-    const marks: CacheMark[] = [{ model: "claude-opus-5-5", at: 0, ttl: "5m" }];
+    const marks: CacheMark[] = [{ model: "claude-opus-5-6", at: 0, ttl: "5m" }];
     assert.equal(leftMs(marks[0]!, MIN), 4 * MIN);
     assert.equal(cacheLabel([], 0), null);
     assert.equal(cacheLabel(marks, MIN), "cache 4:00");
@@ -102,23 +102,23 @@ describe("prompt cache countdown", () => {
   test("/jev lists every model's cache, the current one first", () => {
     const marks: CacheMark[] = [
       { model: "claude-haiku-5-5", at: 0, ttl: "5m" },
-      { model: "claude-opus-5-5-20261101", at: MIN, ttl: "1h" },
+      { model: "claude-opus-5-6-20261101", at: MIN, ttl: "1h" },
     ];
-    assert.deepEqual(cacheReport(marks, 6 * MIN), ["opus-5-5 55:00 left (1h)", "haiku-5-5 cold (5m)"]);
+    assert.deepEqual(cacheReport(marks, 6 * MIN), ["opus-5-6 55:00 left (1h)", "haiku-5-5 cold (5m)"]);
     assert.deepEqual(cacheReport([], 0), []);
   });
 
   test("the reply summary line shows remaining time and wall-clock expiry", () => {
     assert.equal(cacheSummaryLine([], 0), null);
     const start = new Date(2026, 11, 21, 15, 20, 0).getTime();
-    const marks: CacheMark[] = [{ model: "claude-opus-5-5-20261101", at: start, ttl: "1h" }];
-    assert.equal(cacheSummaryLine(marks, start + 19_000), "cache: opus-5-5 59:41 left (1h, until 16:20)");
-    assert.equal(cacheSummaryLine(marks, start + 60 * MIN), "cache: opus-5-5 cold (1h)");
+    const marks: CacheMark[] = [{ model: "claude-opus-5-6-20261101", at: start, ttl: "1h" }];
+    assert.equal(cacheSummaryLine(marks, start + 19_000), "cache: opus-5-6 59:41 left (1h, until 16:20)");
+    assert.equal(cacheSummaryLine(marks, start + 60 * MIN), "cache: opus-5-6 cold (1h)");
 
-    const block = "```\nopus-5-5 ✓ high · $0.10 · 10k in (90% cached) · 1k out\n```";
+    const block = "```\nopus-5-6 ✓ high · $0.10 · 10k in (90% cached) · 1k out\n```";
     assert.equal(
-      withCacheSummary(block, "cache: opus-5-5 59:41 left (1h, until 16:20)"),
-      "```\nopus-5-5 ✓ high · $0.10 · 10k in (90% cached) · 1k out\ncache: opus-5-5 59:41 left (1h, until 16:20)\n```",
+      withCacheSummary(block, "cache: opus-5-6 59:41 left (1h, until 16:20)"),
+      "```\nopus-5-6 ✓ high · $0.10 · 10k in (90% cached) · 1k out\ncache: opus-5-6 59:41 left (1h, until 16:20)\n```",
     );
     assert.equal(withCacheSummary(block, null), block);
     assert.equal(withCacheSummary("plain text", "cache: x"), "plain text");
@@ -128,13 +128,13 @@ describe("prompt cache countdown", () => {
     assert.deepEqual(marksOf(undefined), []);
     assert.deepEqual(
       marksOf([
-        { model: "claude-opus-5-5", at: 5, ttl: "1h", extra: true },
+        { model: "claude-opus-5-6", at: 5, ttl: "1h", extra: true },
         { model: "", at: 5, ttl: "1h" },
         { model: "x", at: "5", ttl: "1h" },
         { model: "x", at: 5, ttl: "2h" },
         null,
       ]),
-      [{ model: "claude-opus-5-5", at: 5, ttl: "1h" }],
+      [{ model: "claude-opus-5-6", at: 5, ttl: "1h" }],
     );
   });
 

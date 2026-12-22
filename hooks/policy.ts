@@ -117,8 +117,8 @@ export const EFFORTS: readonly Effort[] = [
 /** Model ids as the engine names them. */
 export const MODEL_OF: Record<Tier, string> = {
   haiku: "claude-haiku-5-5",
-  sonnet: "claude-sonnet-5-5",
-  opus: "claude-opus-5-5",
+  sonnet: "claude-sonnet-5-6",
+  opus: "claude-opus-5-6",
   fable: "claude-fable-5-2",
 };
 

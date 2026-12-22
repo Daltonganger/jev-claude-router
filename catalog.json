@@ -46,6 +46,28 @@
         "output": 20
       }
     },
+    "claude-sonnet-5-6": {
+      "line": "sonnet",
+      "maxInputTokens": 1000000,
+      "price": {
+        "input": 2,
+        "write5m": 2.5,
+        "write1h": 4,
+        "read": 0.1,
+        "output": 10
+      }
+    },
+    "claude-opus-5-6": {
+      "line": "opus",
+      "maxInputTokens": 1000000,
+      "price": {
+        "input": 4,
+        "write5m": 5,
+        "write1h": 8,
+        "read": 0.2,
+        "output": 20
+      }
+    },
     "claude-fable-5-1": {
       "line": "fable",
       "maxInputTokens": 1000000,
@@ -103,8 +125,8 @@
   "deciderWordings": {},
   "defaults": {
     "haiku": "claude-haiku-5-5",
-    "sonnet": "claude-sonnet-5-5",
-    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-6",
+    "opus": "claude-opus-5-6",
     "fable": "claude-fable-5-2"
   }
 }

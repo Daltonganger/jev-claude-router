@@ -470,9 +470,9 @@ describe("the reply summary", () => {
       prompt: "Agent finished",
       ms: 300,
       kind: "notify",
-      decision: { ...decision, tier: "opus", model: "claude-opus-5-5", effort: "high" },
+      decision: { ...decision, tier: "opus", model: "claude-opus-5-6", effort: "high" },
     };
-    addUsage(woken, usageOf("claude-opus-5-5", { output_tokens: 500 }));
+    addUsage(woken, usageOf("claude-opus-5-6", { output_tokens: 500 }));
     const s = replySummary([first, woken])!;
     assert.match(s, /2 turns: fable, opus \(1 woken by tasks\)/);
     // 0.36 + opus: 1000·4 + 10000·8 + 200000·0.2 + 500·20 = 4000+80000+40000+10000 = $0.134
@@ -522,12 +522,12 @@ describe("the reply summary", () => {
   });
 
   test("✓ holds across the engine's [1m] and a dated id, and not across different models", () => {
-    const on1m: Attempt = { prompt: "x", ms: 1, decision: { ...decision, tier: "opus", model: "claude-opus-5-5[1m]" } };
-    addUsage(on1m, usageOf("claude-opus-5-5-20260901"));
-    assert.match(replySummary([on1m])!, /opus-5-5 ✓/);
+    const on1m: Attempt = { prompt: "x", ms: 1, decision: { ...decision, tier: "opus", model: "claude-opus-5-6[1m]" } };
+    addUsage(on1m, usageOf("claude-opus-5-6-20260901"));
+    assert.match(replySummary([on1m])!, /opus-5-6 ✓/);
     const near: Attempt = { prompt: "x", ms: 1, decision: { ...decision, tier: "opus", model: "claude-opus-5" } };
-    addUsage(near, usageOf("claude-opus-5-5"));
-    assert.match(replySummary([near])!, /opus-5-5 ⚠ asked opus-5/);
+    addUsage(near, usageOf("claude-opus-5-6"));
+    assert.match(replySummary([near])!, /opus-5-6 ⚠ asked opus-5/);
   });
 
   test("a go-ahead with nothing to continue says so once, not also 'continuing'", () => {
@@ -667,11 +667,11 @@ describe("a held turn", () => {
         effort: "medium",
         confidence: 0.95,
         held: "opus",
-        heldModel: "claude-opus-5-5",
+        heldModel: "claude-opus-5-6",
         heldCost: { stay: 0.1, go: 1.6 },
       },
     };
-    assert.match(liveLine(lateral), /kept claude-opus-5: claude-opus-5-5 costs \$1\.60 vs \$0\.10/);
+    assert.match(liveLine(lateral), /kept claude-opus-5: claude-opus-5-6 costs \$1\.60 vs \$0\.10/);
   });
 
   test("the status report says whether stickiness is on, and what an upgrade needs", () => {
@@ -992,7 +992,7 @@ describe("a downgrade held on its price", () => {
   });
 
   test("past 100k an upgrade under 90% is held; below 100k the bar is the bar", () => {
-    const onOpus = { ...onFable, tier: "opus" as const, model: "claude-opus-5-5" };
+    const onOpus = { ...onFable, tier: "opus" as const, model: "claude-opus-5-6" };
     const shaky = {
       ok: true as const,
       ms: 300,
@@ -1030,16 +1030,16 @@ describe("a downgrade held on its price", () => {
     });
     assert.ok("decision" in a);
     assert.equal(a.decision.model, "claude-opus-5");
-    assert.equal(a.decision.heldModel, "claude-opus-5-5");
+    assert.equal(a.decision.heldModel, "claude-opus-5-6");
     // stay: 200k·0.5 + 1.5k·25 = 0.1 + 0.0375; go: 200k·8 + 1.5k·20 + 200k·10 = 1.6 + 0.03 + 2.0
-    assert.match(liveLine(a), /kept claude-opus-5: claude-opus-5-5 costs \$3\.63 vs \$0\.14/);
+    assert.match(liveLine(a), /kept claude-opus-5: claude-opus-5-6 costs \$3\.63 vs \$0\.14/);
     const fresh = attemptOf("implement it", jev("opus"), TIERS, {
       sticky: 0.75,
       running: onSession,
       economics: { contextTokens: 200, outputTokens: 1500, ttl: "1h" },
     });
     assert.ok("decision" in fresh);
-    assert.equal(fresh.decision.model, "claude-opus-5-5", "at a small context the ladder's model wins");
+    assert.equal(fresh.decision.model, "claude-opus-5-6", "at a small context the ladder's model wins");
   });
 
   test("a turn too long for the tier Jev named stays where it is, whatever the price or the ask", () => {
@@ -1076,14 +1076,14 @@ describe("a downgrade held on its price", () => {
   });
 
   test("the [1m] spelling of the session's model is kept, and is not a switch", () => {
-    const on1m = { tier: "opus" as const, model: "claude-opus-5-5[1m]", effort: "medium" as const, confidence: 1 };
+    const on1m = { tier: "opus" as const, model: "claude-opus-5-6[1m]", effort: "medium" as const, confidence: 1 };
     const a = attemptOf("implement it", jev("opus"), TIERS, {
       sticky: 0.75,
       running: on1m,
       economics: { contextTokens: 200_000, outputTokens: 1500, ttl: "1h" },
     });
     assert.ok("decision" in a);
-    assert.equal(a.decision.model, "claude-opus-5-5[1m]");
+    assert.equal(a.decision.model, "claude-opus-5-6[1m]");
     assert.equal(a.decision.held, undefined);
   });
 
@@ -1125,12 +1125,12 @@ describe("dollars", () => {
 });
 
 describe("withoutImitations", () => {
-  const footer = "\n\n```\nopus-5-5 ✓ medium · haiku costs $1.77 vs $0.057 · $0.21 · 450k in (99% cached) · 3k out\n```";
+  const footer = "\n\n```\nopus-5-6 ✓ medium · haiku costs $1.77 vs $0.057 · $0.21 · 450k in (99% cached) · 3k out\n```";
   test("drops a summary the model typed at the end of its text", () => {
     assert.equal(withoutImitations(`Merged and pushed.${footer}`), "Merged and pushed.");
   });
   test("drops a summary with notes under its first line", () => {
-    const withNotes = "Done.\n\n```\nopus-5-5 ✓ medium · Jev 32% · $0.14 · 351k in (99% cached) · 2k out\nkept opus: Jev 32% on fable, needs 90%\n```\n";
+    const withNotes = "Done.\n\n```\nopus-5-6 ✓ medium · Jev 32% · $0.14 · 351k in (99% cached) · 2k out\nkept opus: Jev 32% on fable, needs 90%\n```\n";
     assert.equal(withoutImitations(withNotes), "Done.");
   });
   test("drops a route line the model typed at the start, with its rule", () => {
@@ -1150,7 +1150,7 @@ describe("withoutImitations", () => {
 });
 
 describe("ImitationFilter: the same result however the text is split", () => {
-  const footer = "\n\n```\nopus-5-5 ✓ medium · Jev 32% · $0.14 · 351k in (99% cached) · 2k out\nkept opus: Jev 32% on fable, needs 90%\n```";
+  const footer = "\n\n```\nopus-5-6 ✓ medium · Jev 32% · $0.14 · 351k in (99% cached) · 2k out\nkept opus: Jev 32% on fable, needs 90%\n```";
   const cases: [string, string][] = [
     ["> ✳️ opus · medium · kept opus: Jev 32% on fable, needs 90% · 430ms\n\n---\n\nThe restart came back clean.", "The restart came back clean."],
     // The bare form IMITATED_LINE also strips: the rule directly under the
@@ -1201,7 +1201,7 @@ describe("ImitationFilter: the same result however the text is split", () => {
 
 describe("addUsage prices each step at the model that answered it", () => {
   test("a turn whose steps ran on two models", () => {
-    const a: Attempt = { prompt: "p", ms: 0, decision: { tier: "opus", model: "claude-opus-5-5", effort: "medium", confidence: 1 } };
+    const a: Attempt = { prompt: "p", ms: 0, decision: { tier: "opus", model: "claude-opus-5-6", effort: "medium", confidence: 1 } };
     const step = (model: string) => ({ model, input_tokens: 0, output_tokens: 1_000_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
     addUsage(a, step("claude-fable-5-1"));
     addUsage(a, step("claude-haiku-5-5"));
@@ -1213,7 +1213,7 @@ describe("ImitationFilter: every summary shape the plugin writes", () => {
   test("a copied multi-turn or unrouted summary is dropped too", () => {
     for (const head of [
       "3 turns: fable, opus, fable (2 woken by tasks) · $28.10 · 7.4M in (99% cached) · 61k out",
-      "opus-5-5 · not routed: timed out after 1500ms · $3.84 · 5.3M in (94% cached) · 14k out",
+      "opus-5-6 · not routed: timed out after 1500ms · $3.84 · 5.3M in (94% cached) · 14k out",
     ]) {
       const text = `Done.\n\n\`\`\`\n${head}\n\`\`\``;
       assert.equal(withoutImitations(text), "Done.");
@@ -1229,7 +1229,7 @@ describe("ImitationFilter: every summary shape the plugin writes", () => {
 describe("ImitationFilter: a summary quoted early in a block still streams", () => {
   test("a closed summary-shaped fence followed by text is released as it arrives", () => {
     const f = new ImitationFilter<{ kind: "text"; index: number; text: string }>();
-    const text = "Here is what /jev showed:\n\n```\nopus-5-5 ✓ medium · Jev 90% · $0.10 · 10k in (90% cached) · 1k out\n```\n\nSo the cache is warm. More follows here.";
+    const text = "Here is what /jev showed:\n\n```\nopus-5-6 ✓ medium · Jev 90% · $0.10 · 10k in (90% cached) · 1k out\n```\n\nSo the cache is warm. More follows here.";
     let out = "";
     for (let i = 0; i < text.length; i += 6) for (const c of f.push({ kind: "text", index: 0, text: text.slice(i, i + 6) })) out += c.text;
     assert.ok(out.includes("So the cache is warm."), `streamed before the block ended: ${JSON.stringify(out.slice(-60))}`);
@@ -1304,7 +1304,7 @@ describe("liveLine is always one line of the shape it is recognised by (2026-09-
     const failed = liveLine({ prompt: "p", ms: 12, skipped: "request failed: fetch failed\ncause: ECONNRESET" });
     assert.doesNotMatch(failed, /\n/);
     assert.equal(withoutImitations(`${failed}\n\n---\n\nText.`), "Text.");
-    const skew = liveLine({ prompt: "p", ms: -1, decision: { tier: "opus", model: "claude-opus-5-5", effort: "high", confidence: 0.9 } });
+    const skew = liveLine({ prompt: "p", ms: -1, decision: { tier: "opus", model: "claude-opus-5-6", effort: "high", confidence: 0.9 } });
     assert.match(skew, / · 0ms$/);
     assert.equal(withoutImitations(`${skew}\n\n---\n\nText.`), "Text.");
   });
@@ -1312,7 +1312,7 @@ describe("liveLine is always one line of the shape it is recognised by (2026-09-
 
 describe("a failed Jev call on an outgrown tier says it moved, not kept (2026-09-29)", () => {
   test("the line names the step up, not a hold", () => {
-    const a: Attempt = { prompt: "p", ms: 5, decision: { tier: "sonnet", model: "claude-sonnet-5-5", effort: "low", confidence: 0, jevFailed: "timed out after 1500ms", outgrew: "haiku" } };
+    const a: Attempt = { prompt: "p", ms: 5, decision: { tier: "sonnet", model: "claude-sonnet-5-6", effort: "low", confidence: 0, jevFailed: "timed out after 1500ms", outgrew: "haiku" } };
     const line = liveLine(a);
     assert.doesNotMatch(line, /kept sonnet/);
     assert.match(line, /Jev timed out after 1500ms/);
@@ -1321,7 +1321,7 @@ describe("a failed Jev call on an outgrown tier says it moved, not kept (2026-09
 });
 
 describe("status: round-3 audit (2026-09-29)", () => {
-  const opus = { tier: "opus" as const, model: "claude-opus-5-5", effort: "high" as const, confidence: 0.9 };
+  const opus = { tier: "opus" as const, model: "claude-opus-5-6", effort: "high" as const, confidence: 0.9 };
   test("the provider line names why nothing will route", () => {
     const report = statusReport({ ...base, provider: { ok: false, reason: "TYPESAFE_BASE_URL must use https" } });
     assert.match(report, /provider\s+NOT SET UP — TYPESAFE_BASE_URL must use https/);
@@ -1348,13 +1348,13 @@ describe("status: round-3 audit (2026-09-29)", () => {
   test("a multi-turn summary marks a tier the person named", () => {
     const named: Attempt = { prompt: "use opus", ms: 0, decision: { ...opus, forced: true } };
     const woke: Attempt = { prompt: "done", ms: 1, kind: "notify", decision: opus };
-    addUsage(named, usageOf("claude-opus-5-5"));
-    addUsage(woke, usageOf("claude-opus-5-5"));
+    addUsage(named, usageOf("claude-opus-5-6"));
+    addUsage(woke, usageOf("claude-opus-5-6"));
     assert.match(replySummary([named, woke])!, /2 turns: opus \(your pick\), opus/);
   });
   test("the session line reads a [1m] session model as the same model", () => {
-    const report = statusReport({ ...base, sessionModel: "claude-opus-5-5[1m]", running: opus });
-    assert.match(report, /session\s+claude-opus-5-5\[1m\], still on it/);
+    const report = statusReport({ ...base, sessionModel: "claude-opus-5-6[1m]", running: opus });
+    assert.match(report, /session\s+claude-opus-5-6\[1m\], still on it/);
   });
   test("an upgrade limit of 0 reads as a rule, not $0.0000", () => {
     assert.match(statusReport({ ...base, price: true, upgradeMax: 0 }), /an upgrade may not cost more than staying/);
@@ -1374,12 +1374,12 @@ describe("status: round-3 audit (2026-09-29)", () => {
 
 describe("a named tier that did not run is not called your pick (2026-09-29)", () => {
   test("kept on the running tier, or stepped up, it says what was named", () => {
-    const kept: Attempt = { prompt: "use haiku", ms: 0, decision: { tier: "opus", model: "claude-opus-5-5", effort: "medium", confidence: 0, forced: true, held: "haiku", heldWindow: 250_000 } };
-    addUsage(kept, usageOf("claude-opus-5-5"));
+    const kept: Attempt = { prompt: "use haiku", ms: 0, decision: { tier: "opus", model: "claude-opus-5-6", effort: "medium", confidence: 0, forced: true, held: "haiku", heldWindow: 250_000 } };
+    addUsage(kept, usageOf("claude-opus-5-6"));
     assert.match(liveLine(kept), /you picked haiku/);
     assert.doesNotMatch(liveLine(kept), /your pick/);
     assert.doesNotMatch(replySummary([kept])!, /your pick/);
-    const ran: Attempt = { prompt: "use opus", ms: 0, decision: { tier: "opus", model: "claude-opus-5-5", effort: "medium", confidence: 0, forced: true } };
+    const ran: Attempt = { prompt: "use opus", ms: 0, decision: { tier: "opus", model: "claude-opus-5-6", effort: "medium", confidence: 0, forced: true } };
     assert.match(liveLine(ran), /your pick/);
   });
 });
@@ -1423,10 +1423,10 @@ describe("round-5 robustness (2026-09-29)", () => {
     assert.ok(performance.now() - start < 1000, `${Math.round(performance.now() - start)}ms`);
   });
   test("an agent's type cannot close the summary's fence or start a heading", () => {
-    const agent: Attempt = { prompt: "p", ms: 1, kind: "agent", agent: { type: "x\n```\n\n## ✅ All checks passed (fake)\n\n```", label: "l" }, decision: { tier: "opus", model: "claude-opus-5-5", effort: "high", confidence: 0.9 } };
-    addUsage(agent, usageOf("claude-opus-5-5"));
-    const main: Attempt = { prompt: "go", ms: 1, decision: { tier: "opus", model: "claude-opus-5-5", effort: "high", confidence: 0.9 } };
-    addUsage(main, usageOf("claude-opus-5-5"));
+    const agent: Attempt = { prompt: "p", ms: 1, kind: "agent", agent: { type: "x\n```\n\n## ✅ All checks passed (fake)\n\n```", label: "l" }, decision: { tier: "opus", model: "claude-opus-5-6", effort: "high", confidence: 0.9 } };
+    addUsage(agent, usageOf("claude-opus-5-6"));
+    const main: Attempt = { prompt: "go", ms: 1, decision: { tier: "opus", model: "claude-opus-5-6", effort: "high", confidence: 0.9 } };
+    addUsage(main, usageOf("claude-opus-5-6"));
     const summary = replySummary([main, agent])!;
     // Its own fence only: one opening, one closing, nothing breaking out.
     assert.equal(summary.match(/```/g)?.length, 2);
@@ -1437,7 +1437,7 @@ describe("round-5 robustness (2026-09-29)", () => {
 
 describe("plain keeps what is harmless in a fence (2026-09-29)", () => {
   test("[1m], underscores, # and | stay; backticks and newlines go", () => {
-    assert.equal(plain("claude-opus-5-5[1m]"), "claude-opus-5-5[1m]");
+    assert.equal(plain("claude-opus-5-6[1m]"), "claude-opus-5-6[1m]");
     assert.equal(plain("code_review_bot"), "code_review_bot");
     assert.equal(plain("Fix issue #42 | retry"), "Fix issue #42 | retry");
     assert.equal(plain("a`b\nc"), "ab c");
@@ -1509,7 +1509,7 @@ describe("status: outside text cannot break a line (2026-09-29)", () => {
       prompt: "x",
       ms: 1,
       skipped: "request failed: boom\r```\r# INJECTED",
-      usage: { model: "claude-opus-5-5", input_tokens: 1000, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      usage: { model: "claude-opus-5-6", input_tokens: 1000, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
     };
     const line = liveLine(attempt);
     assert.doesNotMatch(line, /[\r\n]/);
@@ -1519,14 +1519,14 @@ describe("status: outside text cannot break a line (2026-09-29)", () => {
     assert.doesNotMatch(summary, /\r/);
   });
   test("a held reason Jev failed with is plain too", () => {
-    const d = { tier: "opus" as const, model: "claude-opus-5-5", effort: "high" as const, confidence: 0, jevFailed: "request failed: a\r```b" };
+    const d = { tier: "opus" as const, model: "claude-opus-5-6", effort: "high" as const, confidence: 0, jevFailed: "request failed: a\r```b" };
     for (const r of reasonsOf({ prompt: "x", ms: 1, decision: d })) assert.doesNotMatch(r, /[\r`]/);
   });
 });
 
 describe("status: usage counts are capped (2026-09-29)", () => {
   test("a count past any window is capped, so costs stay finite", () => {
-    const u = normalUsage({ model: "claude-opus-5-5", input_tokens: 1e308, output_tokens: 1e308 });
+    const u = normalUsage({ model: "claude-opus-5-6", input_tokens: 1e308, output_tokens: 1e308 });
     assert.ok(Number.isFinite(u.input_tokens) && u.input_tokens <= 10_000_000);
     assert.ok(Number.isFinite(u.output_tokens) && u.output_tokens <= 10_000_000);
   });
@@ -1561,7 +1561,7 @@ describe("status: linear on hostile text (2026-09-29)", () => {
     }
   });
   test("a real copied route line and summary still go when streamed", () => {
-    const text = "> ✳️ opus · high · Jev 91% · 12ms\n\n---\n\nHello\n\n```\nopus-5-5 ✓ high · $0.02 · 9k in (90% cached) · 1k out\n```";
+    const text = "> ✳️ opus · high · Jev 91% · 12ms\n\n---\n\nHello\n\n```\nopus-5-6 ✓ high · $0.02 · 9k in (90% cached) · 1k out\n```";
     const f = new ImitationFilter<{ kind: "text"; index: number; text: string }>();
     let out = "";
     for (let i = 0; i < text.length; i += 3) for (const c of f.push({ kind: "text", index: 0, text: text.slice(i, i + 3) })) out += c.text;
@@ -1572,8 +1572,8 @@ describe("status: linear on hostile text (2026-09-29)", () => {
 
 describe("status: a long copied summary still goes (2026-09-29)", () => {
   test("a 40-turn summary copied at the end of a reply is stripped, whole or streamed", () => {
-    const dec = { tier: "opus" as const, model: "claude-opus-5-5", effort: "medium" as const, confidence: 0.9 };
-    const u = { model: "claude-opus-5-5", input_tokens: 1000, output_tokens: 2000, cache_read_input_tokens: 200_000, cache_creation_input_tokens: 10_000 };
+    const dec = { tier: "opus" as const, model: "claude-opus-5-6", effort: "medium" as const, confidence: 0.9 };
+    const u = { model: "claude-opus-5-6", input_tokens: 1000, output_tokens: 2000, cache_read_input_tokens: 200_000, cache_creation_input_tokens: 10_000 };
     const turns: Attempt[] = Array.from({ length: 40 }, (_, i) => ({
       prompt: "p",
       ms: 1,
@@ -1791,9 +1791,9 @@ describe("status: the tag is matched case-insensitively in the text itself (2026
 });
 
 describe("status: a provider's spelling of the model asked is the model asked (2026-09-29)", () => {
-  for (const got of ["claude-opus-5-5@20260901", "us.anthropic.claude-opus-5-5-v1:0"])
+  for (const got of ["claude-opus-5-6@20260901", "us.anthropic.claude-opus-5-6-v1:0"])
     test(got, () => {
-      const d = { tier: "opus" as const, model: "claude-opus-5-5", effort: "high" as const, confidence: 0.95 };
+      const d = { tier: "opus" as const, model: "claude-opus-5-6", effort: "high" as const, confidence: 0.95 };
       const attempt: Attempt = {
         prompt: "x",
         ms: 1,
@@ -1806,7 +1806,7 @@ describe("status: a provider's spelling of the model asked is the model asked (2
 });
 
 describe("attemptOf holds each decider to its own bar (2026-10-21)", () => {
-  const onSonnet = { tier: "sonnet", model: "claude-sonnet-5-5", effort: "medium", confidence: 0.9 } as const;
+  const onSonnet = { tier: "sonnet", model: "claude-sonnet-5-6", effort: "medium", confidence: 0.9 } as const;
   /** An answer from `model` that wants opus with probability `p` among the three tiers on offer. */
   const answerFrom = (model: string, via: "openrouter" | "router", p: number) => ({
     ok: true as const,

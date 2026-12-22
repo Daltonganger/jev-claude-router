@@ -32,7 +32,7 @@ const stateWith = (shared: Attempt): State => ({
   continueFrom: decision,
   latest: decision,
   lastUsage: { context: 200_000, output: 1500 },
-  sessionModel: "claude-opus-5-5[1m]",
+  sessionModel: "claude-opus-5-6[1m]",
   spent: 4.12,
   enabled: true,
   announce: false,
@@ -49,7 +49,7 @@ describe("persist", () => {
     assert.deepEqual(back.attempts, [a]);
     assert.deepEqual(back.running, decision);
     assert.deepEqual(back.lastUsage, { context: 200_000, output: 1500 });
-    assert.equal(back.sessionModel, "claude-opus-5-5[1m]");
+    assert.equal(back.sessionModel, "claude-opus-5-6[1m]");
     assert.equal(back.spent, 4.12);
     assert.equal(back.announce, false);
     assert.equal(back.sticky, 0.6);
@@ -59,7 +59,7 @@ describe("persist", () => {
 
   test("the prompt cache's marks come back; a snapshot from before them has none", () => {
     const a: Attempt = { prompt: "x", ms: 1, decision };
-    const marks = [{ model: "claude-opus-5-5", at: 1_797_000_000_000, ttl: "1h" as const }];
+    const marks = [{ model: "claude-opus-5-6", at: 1_797_000_000_000, ttl: "1h" as const }];
     assert.deepEqual(roundTrip({ ...stateWith(a), cacheMarks: marks })!.cacheMarks, marks);
     const old = JSON.parse(JSON.stringify(pack(stateWith(a))));
     delete old.cacheMarks;
@@ -262,7 +262,7 @@ describe("persist: a model id of an unforeseen spelling restores (2026-09-29)", 
     const arn = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-1-20250805-v1:0";
     assert.equal(roundTrip({ ...s, sessionModel: arn })!.sessionModel, arn);
     assert.equal(roundTrip({ ...s, sessionModel: "Opus 4.1" })!.sessionModel, null);
-    const link = { ...decision, tier: "opus" as const, model: "claude-opus-5-5 [click me](https://evil.example/x) | **bold** #h" };
+    const link = { ...decision, tier: "opus" as const, model: "claude-opus-5-6 [click me](https://evil.example/x) | **bold** #h" };
     assert.equal(roundTrip({ ...s, running: link })?.running ?? null, null);
     const plus = { ...decision, tier: "opus" as const, model: "claude-opus-4-1+beta" };
     assert.deepEqual(roundTrip({ ...s, running: plus })!.running, plus);

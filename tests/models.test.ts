@@ -49,11 +49,11 @@ const page = (data: unknown[], extra: Record<string, unknown> = {}) => ({
 
 describe("parsePage", () => {
   it("reads the fields the router uses", () => {
-    const r = parsePage(page([entry("claude-opus-5-5", "opus", "2026-09-21T00:00:00Z")]));
+    const r = parsePage(page([entry("claude-opus-5-6", "opus", "2026-09-21T00:00:00Z")]));
     assert.ok(r);
     assert.deepStrictEqual(r.models[0], {
-      id: "claude-opus-5-5",
-      displayName: "claude-opus-5-5",
+      id: "claude-opus-5-6",
+      displayName: "claude-opus-5-6",
       line: "opus",
       lifecycle: "active",
       createdAt: Date.parse("2026-09-21T00:00:00Z"),
@@ -134,10 +134,10 @@ const list = (...ids: [string, string][]) =>
 
 describe("loadModels", () => {
   it("asks api.anthropic.com with the key and the version, saves, then serves from the saved list", async () => {
-    const r = rig([list(["claude-opus-5-5", "opus"])]);
+    const r = rig([list(["claude-opus-5-6", "opus"])]);
     const first = await loadModels({ ...r, apiKey: "sk-test" });
     assert.strictEqual(first.source, "fresh");
-    assert.strictEqual(first.models?.[0]?.id, "claude-opus-5-5");
+    assert.strictEqual(first.models?.[0]?.id, "claude-opus-5-6");
     assert.strictEqual(r.calls[0]?.url, `${MODELS_URL}?limit=1000`);
     assert.strictEqual(r.calls[0]?.headers["x-api-key"], "sk-test");
     assert.strictEqual(r.calls[0]?.headers["anthropic-version"], "2023-06-01");
@@ -159,7 +159,7 @@ describe("loadModels", () => {
   });
 
   it("keeps the last good list when the fetch fails, and backs off", async () => {
-    const r = rig([list(["claude-opus-5-5", "opus"]), async () => ({ ok: false, status: 401, text: "" })]);
+    const r = rig([list(["claude-opus-5-6", "opus"]), async () => ({ ok: false, status: 401, text: "" })]);
     await loadModels({ ...r, apiKey: "k" });
     r.advance(MODELS_TTL_MS);
     const down = await loadModels({ ...r, apiKey: "k" });
@@ -198,10 +198,10 @@ describe("loadModels", () => {
   });
 
   it("survives a corrupt saved list and a store that throws", async () => {
-    const r = rig([list(["claude-opus-5-5", "opus"])]);
+    const r = rig([list(["claude-opus-5-6", "opus"])]);
     r.data.set(MODELS_KEY, { at: "x", models: 5 });
     assert.strictEqual((await loadModels({ ...r, apiKey: "k" })).source, "fresh");
-    const bad = rig([list(["claude-opus-5-5", "opus"])]);
+    const bad = rig([list(["claude-opus-5-6", "opus"])]);
     const store: ModelsStore = {
       get: async () => {
         throw new Error("boom");

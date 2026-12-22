@@ -36,7 +36,7 @@ function memory() {
   };
 }
 
-const decision = (over: Partial<Decision> = {}): Decision => ({ tier: "opus", model: "claude-opus-5-5", effort: "high", confidence: 0.82, ...over });
+const decision = (over: Partial<Decision> = {}): Decision => ({ tier: "opus", model: "claude-opus-5-6", effort: "high", confidence: 0.82, ...over });
 const rec = (id: string, at: number, over: Partial<LedgerEntry> = {}): LedgerEntry => ({ id, at, prompt: id, ms: 300, jev: "opus", tier: "opus", decider: "Jev", ...over });
 
 describe("ledger: records", () => {
@@ -45,12 +45,12 @@ describe("ledger: records", () => {
     assert.equal(e.prompt.length, 200);
     assert.deepEqual({ ...e, prompt: undefined }, {
       id: "t1", at: NOW, session: "sess-1", prompt: undefined, digest: promptDigest("x".repeat(500)), ms: 413,
-      tier: "opus", model: "claude-opus-5-5", effort: "high", jev: "opus", confidence: 0.82, decider: "d3-ultra",
+      tier: "opus", model: "claude-opus-5-6", effort: "high", jev: "opus", confidence: 0.82, decider: "d3-ultra",
     });
   });
 
   test("a held turn keeps Jev's pick apart from the tier that ran", () => {
-    const e = entryOf({ prompt: "p", ms: 1, decision: decision({ tier: "sonnet", model: "claude-sonnet-5-5", held: "opus" }) }, "t", NOW);
+    const e = entryOf({ prompt: "p", ms: 1, decision: decision({ tier: "sonnet", model: "claude-sonnet-5-6", held: "opus" }) }, "t", NOW);
     assert.equal(e.jev, "opus");
     assert.equal(e.tier, "sonnet");
     assert.equal(e.held, true);
@@ -63,7 +63,7 @@ describe("ledger: records", () => {
   });
 
   test("usage folds in the turn's totals and the model that answered", () => {
-    const e = withUsage(rec("t", NOW), { model: "claude-opus-5-5", input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 }, 0.0123456789);
+    const e = withUsage(rec("t", NOW), { model: "claude-opus-5-6", input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 }, 0.0123456789);
     assert.deepEqual(e.tokens, { in: 10, out: 20, read: 30, write: 40 });
     assert.equal(e.cost, 0.012346);
     assert.equal(withUsage(e, undefined, undefined).cost, undefined);
@@ -119,7 +119,7 @@ describe("ledger: the store", () => {
     await putIn(s, A, first);
     await label(s, "sonnet", NOW, A);
     // The record the turn holds in memory has no label; its usage goes on it.
-    await putIn(s, A, withUsage(first, { model: "claude-opus-5-5", input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 }, 0.5));
+    await putIn(s, A, withUsage(first, { model: "claude-opus-5-6", input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 }, 0.5));
     const [e] = await readSince(s, NOW - DAY);
     assert.equal(e?.label, "sonnet");
     assert.equal(e?.cost, 0.5);

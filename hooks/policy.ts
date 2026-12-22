@@ -133,6 +133,31 @@ export function setLadderModels(models: Partial<Record<Tier, string>> | null): v
   for (const tier of TIERS) MODEL_OF[tier] = models?.[tier] ?? BUILTIN_MODEL_OF[tier];
 }
 
+/** `claude-opus-5-6` as [5, 6], with or without a date; null for any other shape. */
+function versionOf(id: string): readonly [number, number] | null {
+  const m = /^claude-[a-z]+-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?$/i.exec(id);
+  return m === null ? null : [Number(m[1]), Number(m[2] ?? 0)];
+}
+
+/**
+ * The catalog's model per tier, less any that is an older version than the
+ * built-in one. A catalog is saved for hours, so just after an update it can
+ * predate the plugin: it may move a tier forward, never back. An id whose
+ * version cannot be read is left to the catalog.
+ */
+export function withoutOlderModels(models: Partial<Record<Tier, string>>): Partial<Record<Tier, string>> {
+  const out: Partial<Record<Tier, string>> = {};
+  for (const tier of TIERS) {
+    const id = models[tier];
+    if (id === undefined) continue;
+    const theirs = versionOf(id);
+    const ours = versionOf(BUILTIN_MODEL_OF[tier]);
+    if (theirs !== null && ours !== null && (theirs[0] - ours[0] || theirs[1] - ours[1]) < 0) continue;
+    out[tier] = id;
+  }
+  return out;
+}
+
 /**
  * What Jev is told each tier is for. This is the policy: edit these lines to
  * change how the router behaves, and nothing else.

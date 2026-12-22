@@ -35,6 +35,7 @@ import {
   planOfferNote,
   setEffortSupport,
   setLadderModels,
+  withoutOlderModels,
   supportedEffort,
   stickyDecision,
   stickyOf,
@@ -1108,6 +1109,13 @@ describe("models taken from the model list", () => {
     assert.equal(MODEL_OF.fable, "claude-fable-5-2", "the others stay");
     setLadderModels(null);
     assert.equal(MODEL_OF.opus, was);
+  });
+
+  test("a catalog moves a tier forward or keeps it, never back", () => {
+    assert.deepEqual(withoutOlderModels({ opus: "claude-opus-5-5", sonnet: "claude-sonnet-5" }), {});
+    assert.deepEqual(withoutOlderModels({ opus: "claude-opus-4-8", fable: "claude-fable-5-1-20260901" }), {});
+    const kept = { haiku: "claude-haiku-5-5", sonnet: "claude-sonnet-5-10", opus: "claude-opus-6", fable: "some-other-id" };
+    assert.deepEqual(withoutOlderModels(kept), kept);
   });
 
   test("an effort the model does not accept moves to the nearest it does", () => {

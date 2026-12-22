@@ -581,7 +581,10 @@ reported in `/jev`.
 The catalog's `defaults` maps each tier to its current model ID. These choices
 apply at session start without `ANTHROPIC_API_KEY`, including on Pro and Max.
 Each choice must refer to a model in the same catalog with the matching `line`,
-an explicit price and a context window; invalid choices are ignored. To roll
+an explicit price and a context window; invalid choices are ignored. So is a
+choice older than the model the installed plugin ships for that tier: a saved
+copy can predate the plugin, so the catalog moves a tier forward, never back.
+Going back to an older model takes a plugin release. To roll
 out a future model, add its metadata under `models` and update `defaults` on
 GitHub. Existing installs pick it up when their catalog cache refreshes (six
 hours by default), without a plugin release. A failed refresh uses the last

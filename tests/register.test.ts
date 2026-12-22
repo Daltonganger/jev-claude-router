@@ -1035,6 +1035,23 @@ describe("register: a tier named in the prompt", () => {
     assert.match(t.text, /haiku · medium · your pick/);
   });
 
+  test("NOJEV at the start leaves the turn to the session model, without asking Jev", async () => {
+    const { hooks, $, setTier, fetches } = await started();
+    setTier("fable", 0.9);
+    await turn(hooks, $, "nj1", "plan the migration");
+    const asked = fetches();
+    const t = await turn(hooks, $, "nj2", "NOJEV fix the typo");
+    assert.equal(fetches(), asked, "Jev is not asked");
+    assert.equal(t.sent.model, undefined, "the request is not rewritten");
+    assert.equal(t.sent.effort, undefined);
+    assert.match(t.text, /not routed: you started with NOJEV/);
+    // The turn after is routed again.
+    setTier("opus", 0.9);
+    const after = await turn(hooks, $, "nj3", "now review the design");
+    assert.equal(after.sent.model, "claude-opus-5-6");
+    assert.ok(fetches() > asked, "Jev is asked again");
+  });
+
   test("cannot name a tier the environment excluded", async () => {
     const { hooks, $, setTier } = await started({ JEV_ROUTER_EXCLUDE: "fable" });
     setTier("opus", 0.9);

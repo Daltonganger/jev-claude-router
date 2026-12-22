@@ -724,6 +724,19 @@ export function isContinuation(text: string): boolean {
 }
 
 /**
+ * A prompt that opens with `NOJEV` (any case, also `no-jev`, optionally
+ * `@`-prefixed or followed by `:`/`,`/`-`) is the person's word that this
+ * turn is not the router's: Jev is not asked and the session's own model
+ * answers. Only the very start counts, so a prompt that merely mentions
+ * the word ("why does NOJEV exist?") is routed as usual.
+ */
+const NO_ROUTER = /^\s*@?no-?jev(?![\w-])/i;
+
+export function skipsRouter(text: string): boolean {
+  return NO_ROUTER.test(normalizeQuotes(text));
+}
+
+/**
  * Whether natural-language tier overrides ("use opus") are honored.
  * On by default; `JEV_ROUTER_ALLOW_OVERRIDE=0` disables them.
  */

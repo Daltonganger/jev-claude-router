@@ -25,6 +25,7 @@ import {
   MODEL_OF,
   offeredTiers,
   parseOverride,
+  skipsRouter,
   activeOffers,
   nextOfferChange,
   PLAN_EXCLUDES,
@@ -292,6 +293,27 @@ describe("a bare go-ahead", () => {
     ]) {
       assert.equal(isContinuation(text), false, JSON.stringify(text));
     }
+  });
+});
+
+describe("a prompt that starts with NOJEV", () => {
+  test("is not the router's", () => {
+    for (const text of ["NOJEV fix the bug", "nojev: fix the bug", "  NoJev, fix the bug", "no-jev fix it", "@nojev fix it", "NOJEV", "NOJEV\nfix it"])
+      assert.equal(skipsRouter(text), true, text);
+  });
+
+  test("only at the very start, and only as a word of its own", () => {
+    for (const text of [
+      "fix the bug NOJEV",
+      "why does NOJEV exist?",
+      "please NOJEV",
+      "nojevx fix it",
+      "nojev-ish fix it",
+      "no jev needed",
+      "use opus",
+      "",
+    ])
+      assert.equal(skipsRouter(text), false, text);
   });
 });
 

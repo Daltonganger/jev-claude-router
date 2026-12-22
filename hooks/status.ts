@@ -900,6 +900,19 @@ export function continuationSkipped(text: string): Attempt {
 }
 
 /**
+ * A prompt that opens with `NOJEV`: the person asked for this turn not to be
+ * routed. Jev is not asked; the session model answers, and what was warm
+ * before is not claimed to still be.
+ */
+export function routerBypassed(text: string): Attempt {
+  return {
+    prompt: kept(text),
+    ms: 0,
+    skipped: "you started with NOJEV, so the session model answers",
+  };
+}
+
+/**
  * A spawned subagent's outcome from Jev's answer to its task. No stickiness
  * and no forcing: a subagent starts with an empty conversation, so there is
  * no cache to hold to, and the tier named in the person's prompt was for the

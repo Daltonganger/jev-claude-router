@@ -8,6 +8,7 @@ import {
   ceilingLine,
   continuationOf,
   continuationSkipped,
+  routerBypassed,
   notificationOf,
   originOf,
   reasonsOf,
@@ -537,6 +538,13 @@ describe("the reply summary", () => {
     assert.match(s, /not routed: nothing to continue/);
     assert.doesNotMatch(s, /continuing/);
     assert.equal(s.split("\n").length, 3, "one line inside the fence");
+  });
+
+  test("a NOJEV turn says it was left to the session model", () => {
+    const a = routerBypassed("NOJEV fix the bug");
+    assert.equal(a.ms, 0);
+    assert.ok("skipped" in a);
+    assert.match(liveLine(a), /not routed: you started with NOJEV/);
   });
 
   test("an agent line names the model that ran it", () => {

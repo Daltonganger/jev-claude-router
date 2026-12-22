@@ -61,6 +61,7 @@ import {
   setLadderModels,
   MODEL_OF,
   parseOverride,
+  skipsRouter,
   sessionDecision,
   stickyOf,
   thresholdOf,
@@ -130,6 +131,7 @@ import {
   normalUsage,
   continuationOf,
   continuationSkipped,
+  routerBypassed,
   HISTORY_LIMIT,
   kept,
   liveLine,
@@ -2158,8 +2160,10 @@ export function register(on: On) {
     const askAbort = new AbortController();
     /** Each decision model's part, when several were asked, for the ledger. */
     let tries: readonly Try[] | undefined;
+    // `NOJEV` first: the turn is not the router's, whatever else it says.
+    const bypass = !notification && !nudge && skipsRouter(e.text);
     const asking =
-      isContinuation(e.text) || nudge || softNotify || forced !== null
+      bypass || isContinuation(e.text) || nudge || softNotify || forced !== null
         ? null
         // A task's notification carries the agent's whole result, which can
         // quote files it read: Jev is told only the task's one-line summary.
@@ -2259,7 +2263,9 @@ export function register(on: On) {
 
     if (surface === null) surface = await surfaceOf($);
     let attempt: Attempt;
-    if (isContinuation(e.text) || nudge || softNotify) {
+    if (bypass) {
+      attempt = routerBypassed(e.text);
+    } else if (isContinuation(e.text) || nudge || softNotify) {
       attempt =
         continueFrom !== null
           ? continuationOf(

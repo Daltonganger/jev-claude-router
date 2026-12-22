@@ -12,6 +12,11 @@
 
 ### Features
 
+- **`NOJEV` skips the router for one turn.** A prompt that starts with
+  `NOJEV` (any case, also `no-jev` or `@nojev`) is not routed: Jev is not
+  asked and the session's own model and effort answer. Only the start of the
+  prompt counts. The next turn is routed as usual.
+
 - **A live countdown of the prompt cache.** The footer shows how long the
   cache of the model that answered last stays warm (`cache 59:41`), counting
   down each second, then `cache cold`. The lifetime is what each response

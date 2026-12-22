@@ -276,6 +276,15 @@ quotes (a short single-quoted phrase too) and background-task notifications are 
 opus" as an example does not route. `JEV_ROUTER_ALLOW_OVERRIDE=0` turns this off, and a tier turned off
 with `JEV_ROUTER_EXCLUDE` or `/jev tiers off` cannot be named back in.
 
+**Opting out of a turn.** Start a prompt with `NOJEV` (any case; `no-jev`,
+`@nojev` and a trailing `:` or `,` work too) and the router leaves that turn
+alone: Jev is not asked, the model is not rewritten, and the session's own
+model and effort answer. The route line says `not routed: you started with
+NOJEV`. It counts only at the very start of the prompt, so a prompt that
+mentions the word elsewhere is routed as usual. The next turn is routed again
+as normal; a bare "yes" right after has nothing to continue and stays on the
+session model too. The prompt, `NOJEV` included, is sent to the model as typed.
+
 **Go-aheads.** Jev scores a bare "yes" as trivial, which is right about the
 text and wrong about the work. A prompt that is only a go-ahead (`y`, `yes`,
 `ok`, `sure`, `go ahead`, `continue`, `do it`, `lgtm` and similar) continues

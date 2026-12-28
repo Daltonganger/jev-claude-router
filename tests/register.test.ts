@@ -4,6 +4,7 @@ import { MODEL_OF, setEffortSupport, setLadderModels } from "../hooks/policy.ts"
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { CATALOG_WAIT_MS, register } from "../hooks/register.ts";
+import { RENDER_FALLBACK_MS, ROUTER_CONTEXT_NAME } from "../hooks/display.ts";
 import { ledgerKey } from "../hooks/ledger.ts";
 
 // These suites exercise the window guard (a turn too long for a tier is moved
@@ -58,22 +59,41 @@ function load(
   const failingHosts = new Set<string>();
   /** `$.clock.every` timers, run by `tick()`. */
   const timers: { ms: number; fn: () => void; live: boolean }[] = [];
+  /** Pending `RENDER_FALLBACK_MS` sleeps, resolved by `fireRenderFallback()`. */
+  const fallbackSleeps: { resolve: () => void; aborted: boolean }[] = [];
+  const logs: string[] = [];
+  let surfacesList: string[] = ["test"];
   let invalidations = 0;
 
-  // Most register tests assume sticky off; production defaults sticky on.
-  // Pass `JEV_ROUTER_STICKY: undefined` to exercise the real default.
+  // Most register tests assume sticky off and inline display; production
+  // defaults sticky on and display auto. Pass `undefined` to exercise defaults.
   const merged: Record<string, string | undefined> = {
     JEV_ROUTER_STICKY: "0",
     // The catalog would use the fake fetch below, which answers Jev.
     JEV_ROUTER_CATALOG: "0",
+    JEV_ROUTER_DISPLAY: "inline",
     ...env,
   };
 
   const $ = {
     env: { get: async (k: string) => merged[k] },
-    // Time passes only for the catalog wait, and only when the catalog is hanging.
+    // Time passes only for the catalog wait (when hanging) or explicit fallback firing.
     clock: {
-      sleep: (ms?: number) => (ms === CATALOG_WAIT_MS && (catalogReply === "hang" || catalogReply instanceof Promise) ? Promise.resolve() : new Promise<never>(() => {})),
+      sleep: (ms?: number, options?: { signal?: AbortSignal }) => {
+        if (ms === CATALOG_WAIT_MS && (catalogReply === "hang" || catalogReply instanceof Promise))
+          return Promise.resolve();
+        if (ms === RENDER_FALLBACK_MS) {
+          return new Promise<void>((resolve, reject) => {
+            const entry = { resolve, aborted: false };
+            fallbackSleeps.push(entry);
+            options?.signal?.addEventListener("abort", () => {
+              entry.aborted = true;
+              reject(new Error("aborted"));
+            });
+          });
+        }
+        return new Promise<never>(() => {});
+      },
       // Timers run only when a test calls `tick()`.
       every: (ms: number, fn: () => void) => {
         const timer = { ms, fn, live: true };
@@ -81,7 +101,10 @@ function load(
         return { cancel: () => void (timer.live = false) };
       },
     },
-    ui: { invalidate: () => void invalidations++ },
+    ui: {
+      invalidate: () => void invalidations++,
+      log: (text: string) => void logs.push(text),
+    },
     http: {
       fetch: async (url: string, init?: { body?: string; headers?: Record<string, string> }) => {
         if (url.startsWith("https://api.anthropic.com/v1/models")) {
@@ -154,8 +177,8 @@ function load(
     },
     session: {
       id: async () => shared.id,
-      surface: async () => "test",
-      surfaces: async () => ["test"],
+      surface: async () => surfacesList[0] ?? null,
+      surfaces: async () => [...surfacesList],
       model: async () => sessionModel,
       /** The engine's count of what the last response carried; settable per test. */
       usage: async () =>
@@ -223,6 +246,19 @@ function load(
     /** What `$.session.model()` returns. */
     setSessionModel: (model: string) => {
       sessionModel = model;
+    },
+    /** What `$.session.surfaces()` returns (e.g. `["orca"]` or `[]` for `-p`). */
+    setSurfaces: (list: string[]) => {
+      surfacesList = list;
+    },
+    /** Lines written via `$.ui.log(...)`. */
+    logs: () => [...logs],
+    /** Fires every un-aborted `RENDER_FALLBACK_MS` timer and lets its microtask run. */
+    fireRenderFallback: async () => {
+      const pendingSleeps = fallbackSleeps.splice(0, fallbackSleeps.length);
+      for (const s of pendingSleeps) if (!s.aborted) s.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
     },
   };
 }
@@ -6484,5 +6520,222 @@ describe("register: wording per decision model (2026-10-25)", () => {
     const body = await ask(kit, "w3");
     assert.match(body.questions.tier.criteria.sonnet!, /^Straightforward and minor/);
     assert.match(await report(kit), /wording\s+unknown: bolder \(in neither the plugin nor the catalog/);
+  });
+});
+
+describe("register: display channels (AssistantMessage, ui.log fallback, prompt.context)", () => {
+  const boot = async (
+    over: Record<string, string | undefined> = {},
+    surfaces: string[] = ["orca"],
+    shared?: { store: Map<string, unknown>; id: string },
+  ) => {
+    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_DISPLAY: undefined, ...over }, shared);
+    kit.setSurfaces(surfaces);
+    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
+    return kit;
+  };
+  type Kit = Awaited<ReturnType<typeof boot>>;
+
+  const jev = async (kit: Kit, args = "") =>
+    (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args })).text as string;
+
+  const renderAssistant = async (
+    kit: Kit,
+    args: { requestId: string; text: string; isFirstOfReply?: boolean; surface?: string; isSummary?: true },
+  ) => {
+    const hook = kit.hooks.get('ui.render:{"component":"AssistantMessage"}')!;
+    const out = await hook(
+      kit.$,
+      {
+        surface: args.surface ?? "orca",
+        component: "AssistantMessage",
+        requestId: args.requestId,
+        props: {
+          text: args.text,
+          isFirstOfReply: args.isFirstOfReply ?? true,
+          ...(args.isSummary ? { isSummary: true as const } : {}),
+        },
+      },
+      async (e: { props: { text: string } }) => e,
+    );
+    return out.props.text as string;
+  };
+
+  test("auto mode on a UI surface leaves model text clean and draws route + summary via AssistantMessage", async () => {
+    const kit = await boot();
+    kit.setTier("opus", 0.94, 2);
+    await kit.hooks.get("turn.start")!(kit.$, { text: "fix the bug", turnId: "d1" }, async (e: unknown) => e);
+    const chunks = await collect(
+      kit.hooks.get("turn.step")!(
+        kit.$,
+        { turnId: "d1", model: "claude-opus-5-6" },
+        () => answeredBy("claude-opus-5-6"),
+      ),
+    );
+
+    const streamedText = chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join("");
+    assert.equal(streamedText, "reply", "model transcript text carries neither route line nor summary");
+    assert.deepEqual(kit.logs(), [], "ui.log is not used when AssistantMessage renders");
+
+    const drawn = await renderAssistant(kit, { requestId: "msg-1", text: "reply", isFirstOfReply: true });
+    assert.match(drawn, /^> ✳️ opus · high · Jev 94% · \d+ms\n\n---\n\nreply\n\n```\nopus-5-6 ✓/);
+    // Fallback timer was cancelled by AssistantMessage, so firing it does nothing.
+    await kit.fireRenderFallback();
+    assert.deepEqual(kit.logs(), []);
+    assert.match(await jev(kit), /announce\s+on, auto → AssistantMessage \(orca\)/);
+  });
+
+  test("multi-step reply puts route on the first text block and summary on the last", async () => {
+    const kit = await boot();
+    kit.setTier("opus", 0.92, 2);
+    await kit.hooks.get("turn.start")!(kit.$, { text: "inspect and edit", turnId: "d2" }, async (e: unknown) => e);
+    await collect(
+      kit.hooks.get("turn.step")!(
+        kit.$,
+        { turnId: "d2", model: "claude-opus-5-6" },
+        async function* () {
+          yield { kind: "text", index: 0, text: "Checking file.", ref: 1 };
+          yield { kind: "stop", stopReason: "tool_use", usage: usage("claude-opus-5-6"), ref: 2 };
+        },
+      ),
+    );
+    await collect(
+      kit.hooks.get("turn.step")!(
+        kit.$,
+        { turnId: "d2", model: "claude-opus-5-6" },
+        async function* () {
+          yield { kind: "text", index: 0, text: "Updated cleanly.", ref: 3 };
+          yield { kind: "stop", stopReason: "end_turn", usage: usage("claude-opus-5-6"), ref: 4 };
+        },
+      ),
+    );
+
+    const first = await renderAssistant(kit, { requestId: "msg-a", text: "Checking file.", isFirstOfReply: true });
+    const last = await renderAssistant(kit, { requestId: "msg-b", text: "Updated cleanly.", isFirstOfReply: false });
+    assert.match(first, /^> ✳️ opus · high/);
+    assert.doesNotMatch(first, /opus-5-6 ✓/);
+    assert.doesNotMatch(last, /^> ✳️/);
+    assert.match(last, /Updated cleanly\.\n\n```\nopus-5-6 ✓/);
+
+    // isSummary blocks are passed through untouched.
+    const summaryBlock = await renderAssistant(kit, { requestId: "msg-s", text: "Checking file.", isSummary: true });
+    assert.equal(summaryBlock, "Checking file.");
+  });
+
+  test("bound AssistantMessage decorations survive a reload/resume via snapshot", async () => {
+    const shared = { store: new Map<string, unknown>(), id: "sess-deco" };
+    const a = await boot({}, ["desktop"], shared);
+    a.setTier("sonnet", 0.89, 1);
+    await a.hooks.get("turn.start")!(a.$, { text: "rename var", turnId: "r1" }, async (e: unknown) => e);
+    await collect(
+      a.hooks.get("turn.step")!(
+        a.$,
+        { turnId: "r1", model: "claude-sonnet-5-6" },
+        () => answeredBy("claude-sonnet-5-6"),
+      ),
+    );
+    const before = await renderAssistant(a, { requestId: "msg-persist", text: "reply", surface: "desktop" });
+    assert.match(before, /^> ✳️ sonnet/);
+
+    // Reload a fresh copy on the same session store and render by requestId.
+    const b = await boot({}, ["desktop"], shared);
+    const after = await renderAssistant(b, { requestId: "msg-persist", text: "reply", surface: "desktop" });
+    assert.equal(after, before);
+  });
+
+  test("auto mode falls back to $.ui.log when AssistantMessage is never raised, and upgrades if it fires later", async () => {
+    const kit = await boot({}, ["orca"]);
+    kit.setTier("opus", 0.91, 2);
+    await kit.hooks.get("turn.start")!(kit.$, { text: "hello", turnId: "f1" }, async (e: unknown) => e);
+    const chunks = await collect(
+      kit.hooks.get("turn.step")!(
+        kit.$,
+        { turnId: "f1", model: "claude-opus-5-6" },
+        () => answeredBy("claude-opus-5-6"),
+      ),
+    );
+    assert.equal(chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join(""), "reply");
+    assert.deepEqual(kit.logs(), [], "waits for the grace period before falling back");
+
+    await kit.fireRenderFallback();
+    assert.equal(kit.logs().length, 2, "logs route line and summary once");
+    assert.match(kit.logs()[0]!, /^✳️ opus · high · Jev 91%/);
+    assert.match(kit.logs()[1]!, /^opus-5-6 ✓ high/);
+    assert.match(await jev(kit), /announce\s+on, auto → ui\.log fallback \(AssistantMessage not raised on orca\)/);
+
+    // Next turn logs immediately without waiting for the timer.
+    await kit.hooks.get("turn.start")!(kit.$, { text: "next", turnId: "f2" }, async (e: unknown) => e);
+    await collect(
+      kit.hooks.get("turn.step")!(
+        kit.$,
+        { turnId: "f2", model: "claude-opus-5-6" },
+        () => answeredBy("claude-opus-5-6"),
+      ),
+    );
+    assert.equal(kit.logs().length, 4);
+
+    // If AssistantMessage later fires on a surface, auto upgrades back to render.
+    await renderAssistant(kit, { requestId: "msg-late", text: "other", surface: "orca" });
+    assert.match(await jev(kit), /announce\s+on, auto → AssistantMessage \(orca\)/);
+  });
+
+  test("auto mode uses inline when no UI surface is attached (headless -p)", async () => {
+    const kit = await boot({}, []);
+    kit.setTier("opus", 0.91, 2);
+    await kit.hooks.get("turn.start")!(kit.$, { text: "headless", turnId: "h1" }, async (e: unknown) => e);
+    const chunks = await collect(
+      kit.hooks.get("turn.step")!(
+        kit.$,
+        { turnId: "h1", model: "claude-opus-5-6" },
+        () => answeredBy("claude-opus-5-6"),
+      ),
+    );
+    const text = chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join("");
+    assert.match(text, /^> ✳️ opus · high/);
+    assert.match(text, /opus-5-6 ✓/);
+    assert.match(await jev(kit), /announce\s+on, auto → inline \(no UI surface\)/);
+  });
+
+  test("/jev display switches modes and persists across reload", async () => {
+    const shared = { store: new Map<string, unknown>(), id: "sess-disp" };
+    const kit = await boot({}, ["desktop"], shared);
+    assert.match(await jev(kit, "display log"), /Display mode: log/);
+    assert.match(await jev(kit), /announce\s+on, via ui\.log/);
+
+    await kit.hooks.get("turn.start")!(kit.$, { text: "hi", turnId: "m1" }, async (e: unknown) => e);
+    const chunks = await collect(
+      kit.hooks.get("turn.step")!(
+        kit.$,
+        { turnId: "m1", model: "claude-opus-5-6" },
+        () => answeredBy("claude-opus-5-6"),
+      ),
+    );
+    assert.equal(chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join(""), "reply");
+    assert.equal(kit.logs().length, 2);
+
+    const reloaded = await boot({}, ["desktop"], shared);
+    assert.match(await jev(reloaded), /announce\s+on, via ui\.log/);
+  });
+
+  test("prompt.context explains router markers when active and omits them when off or quiet", async () => {
+    const kit = await boot();
+    const runContext = async () =>
+      (await kit.hooks.get("prompt.context")!(
+        kit.$,
+        { blocks: [{ name: "claudeMd", text: "rules" }] },
+        async (e: { blocks: { name: string; text: string }[] }) => ({ blocks: e.blocks }),
+      )) as { blocks: { name: string; text: string }[] };
+
+    const active = await runContext();
+    assert.equal(active.blocks.some((b) => b.name === ROUTER_CONTEXT_NAME), true);
+
+    await jev(kit, "quiet");
+    const quiet = await runContext();
+    assert.equal(quiet.blocks.some((b) => b.name === ROUTER_CONTEXT_NAME), false);
+
+    await jev(kit, "loud");
+    await jev(kit, "off");
+    const off = await runContext();
+    assert.equal(off.blocks.some((b) => b.name === ROUTER_CONTEXT_NAME), false);
   });
 });

@@ -269,3 +269,29 @@ describe("persist: a model id of an unforeseen spelling restores (2026-09-29)", 
     assert.equal(roundTrip({ ...s, sessionModel: "claude-opus-5\n# x" })!.sessionModel, null);
   });
 });
+
+describe("persist: display mode and bound decorations", () => {
+  test("round-trips display mode and bound decorations and drops malformed entries", () => {
+    const s = stateWith({ prompt: "p", ms: 1, decision });
+    const restored = roundTrip({
+      ...s,
+      display: "log",
+      overridden: ["display"],
+      decorations: [
+        { id: "msg-1", route: "> ✳️ opus · high · Jev 91% · 12ms", summary: "```\nopus-5-6 ✓\n```" },
+      ],
+    })!;
+    assert.equal(restored.display, "log");
+    assert.deepEqual(restored.overridden, ["display"]);
+    assert.deepEqual(restored.decorations, [
+      { id: "msg-1", route: "> ✳️ opus · high · Jev 91% · 12ms", summary: "```\nopus-5-6 ✓\n```" },
+    ]);
+
+    const packed = JSON.parse(JSON.stringify(pack(s)));
+    packed.display = "bogus";
+    packed.decorations = [{ id: "" }, { id: "ok", route: "> ✳️ opus" }];
+    const cleaned = unpack(packed)!;
+    assert.equal(cleaned.display, undefined);
+    assert.deepEqual(cleaned.decorations, [{ id: "ok", route: "> ✳️ opus" }]);
+  });
+});

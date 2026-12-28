@@ -17,6 +17,12 @@
 
 import type { Compaction } from "./compactor.ts";
 import { marksOf, type CacheMark } from "./cachetimer.ts";
+import {
+  DISPLAY_MODES,
+  savedDecorationsOf,
+  type DisplayMode,
+  type SavedDecoration,
+} from "./display.ts";
 import { EFFORTS, MODEL_ID, TIERS, type Ceiling, type Decision } from "./policy.ts";
 import { tierOfModel } from "./pricing.ts";
 
@@ -39,7 +45,7 @@ export const SNAPSHOT_PREFIX = "session:";
 export const SNAPSHOTS_KEPT = 20;
 
 /** The settings a `/jev` command can set, which then outrank the environment. */
-export const OVERRIDABLE = ["sticky", "ceiling", "excludedTiers", "compactOn", "priceCheck"] as const;
+export const OVERRIDABLE = ["sticky", "ceiling", "excludedTiers", "compactOn", "priceCheck", "display"] as const;
 export type Overridable = (typeof OVERRIDABLE)[number];
 
 export type State = {
@@ -108,6 +114,16 @@ export type State = {
    * `undefined` only from `unpack` on a snapshot from before this field existed.
    */
   cacheMarks?: CacheMark[];
+  /**
+   * How route lines and summaries are shown (`auto`, `render`, `log`, `inline`).
+   * `undefined` only from `unpack` on a snapshot from before this field existed.
+   */
+  display?: DisplayMode;
+  /**
+   * Bound `AssistantMessage` decorations (`requestId` → route line / summary)
+   * so resumed sessions keep drawing them without storing them in model text.
+   */
+  decorations?: SavedDecoration[];
   /** When the snapshot was written; only from `unpack`, since `pack` stamps its own. */
   savedAt?: number;
 };
@@ -170,6 +186,8 @@ export function pack(state: State): Packed {
     unconfirmed: state.unconfirmed,
     cacheExpired: state.cacheExpired,
     cacheMarks: [...(state.cacheMarks ?? [])],
+    ...(state.display !== undefined ? { display: state.display } : {}),
+    decorations: [...(state.decorations ?? [])],
   };
 }
 
@@ -356,6 +374,11 @@ export function unpack(raw: unknown): State | null {
         : null,
     cacheExpired: raw.cacheExpired === true,
     cacheMarks: marksOf(raw.cacheMarks),
+    display:
+      typeof raw.display === "string" && (DISPLAY_MODES as readonly string[]).includes(raw.display)
+        ? (raw.display as DisplayMode)
+        : undefined,
+    decorations: savedDecorationsOf(raw.decorations),
     ...(typeof raw.savedAt === "number" && Number.isFinite(raw.savedAt) ? { savedAt: raw.savedAt } : {}),
   };
 }

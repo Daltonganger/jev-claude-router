@@ -79,6 +79,19 @@ import {
 import type { CatalogPlan } from "./catalog.ts";
 import { cacheLabel, cacheReport, cacheSummaryLine, cacheTimerOn, currentMark, leftMs, noteCache, withCacheLabel, withCacheSummary, type CacheMark, type CacheUsage } from "./cachetimer.ts";
 import {
+  decorateAssistantText,
+  DecorationTracker,
+  displayCommand,
+  displayModeOf,
+  displayStatusText,
+  logLineOfRoute,
+  logLineOfSummary,
+  RENDER_FALLBACK_MS,
+  withRouterContext,
+  type DisplayMode,
+  type MessageDecoration,
+} from "./display.ts";
+import {
   tierOfModel,
   baseModel,
   priceOfModel,
@@ -430,6 +443,8 @@ type Settings = {
   ttl: Ttl;
   /** `JEV_ROUTER_CACHE_TIMER`: the live countdown of the prompt cache. */
   cacheTimer: boolean;
+  /** `JEV_ROUTER_DISPLAY`: how route lines and summaries are shown (`auto`, `render`, `log`, `inline`). */
+  display: DisplayMode;
   allowOverride: boolean;
   notifyContinue: boolean;
   upgradeMax: number | null;
@@ -661,6 +676,7 @@ async function seedSettings(
     ceiling: ceilingOf(await $.env.get("JEV_ROUTER_CEILING")),
     ttl: ttlOf(await $.env.get("JEV_ROUTER_CACHE_TTL")),
     cacheTimer: cacheTimerOn(await $.env.get("JEV_ROUTER_CACHE_TIMER")),
+    display: displayModeOf(await $.env.get("JEV_ROUTER_DISPLAY")),
     allowOverride: overrideAllowedOf(
       await $.env.get("JEV_ROUTER_ALLOW_OVERRIDE"),
     ),
@@ -1040,6 +1056,46 @@ function redraw($: { ui: { invalidate: (event: "ui.render") => void } }): void {
   $.ui.invalidate("ui.render");
 }
 
+/** Writes one dim notice line to the transcript, never sent to the model. */
+function uiLog($: { ui: { log: (text: string) => void } }, text: string): void {
+  try {
+    $.ui.log(text);
+  } catch {
+    // Surface or test harness without $.ui.log.
+  }
+}
+
+/**
+ * Waits `ms` for `AssistantMessage` to fire before falling back to `$.ui.log`.
+ * Top-level because it takes `$`; aborted immediately once `AssistantMessage`
+ * renders or the session ends.
+ */
+function scheduleRenderFallback(
+  $: { clock: { sleep: (ms: number, options?: { signal?: AbortSignal }) => Promise<unknown> } },
+  ms: number,
+  onTimeout: () => void,
+): { cancel: () => void } {
+  const ac = new AbortController();
+  let active = true;
+  Promise.resolve($.clock.sleep(ms, { signal: ac.signal })).then(
+    () => {
+      if (!active) return;
+      active = false;
+      onTimeout();
+    },
+    () => {
+      active = false;
+    },
+  );
+  return {
+    cancel: () => {
+      if (!active) return;
+      active = false;
+      ac.abort();
+    },
+  };
+}
+
 async function surfaceOf($: {
   session: { surfaces: () => Promise<readonly string[]> };
 }): Promise<string | null> {
@@ -1320,6 +1376,28 @@ export function register(on: On) {
   let enabled = true;
   let announce = true;
   let surface: string | null = null;
+  /** Route lines and summaries drawn by `AssistantMessage` rather than injected into model text. */
+  const decorations = new DecorationTracker();
+  /** Surfaces that have actually raised `ui.render` for `AssistantMessage` in this session. */
+  const renderedSurfaces = new Set<string>();
+  /** True once `auto` mode waited for `AssistantMessage` and fell back to `$.ui.log`. */
+  let fallbackToLog = false;
+  /** Active grace timer waiting for `AssistantMessage` on the current reply. */
+  let renderFallbackTimer: { cancel: () => void } | null = null;
+  /** The current reply's route-line and last-block decorations, for attaching summaries and fallback logging. */
+  let replyRouteDeco: MessageDecoration | null = null;
+  let replyLastDeco: MessageDecoration | null = null;
+  /** Which channel this turn delivers its route line and summary through. */
+  const effectiveChannel = (): "render" | "log" | "inline" => {
+    const mode = settings?.display ?? "auto";
+    if (mode === "inline") return "inline";
+    if (mode === "log") return "log";
+    if (mode === "render") return "render";
+    if (renderedSurfaces.size > 0) return "render";
+    if (fallbackToLog) return "log";
+    if (surface === null) return "inline";
+    return "render";
+  };
   /** Dollars across every turn seen this session, at list price. */
   let spent = 0;
   /** When the state was last saved mid-turn; end-of-turn saves are not throttled. */
@@ -1452,6 +1530,8 @@ export function register(on: On) {
     unconfirmed,
     cacheExpired,
     cacheMarks: [...cacheMarks],
+    display: settings?.display ?? "auto",
+    decorations: decorations.pack(),
   });
 
   /** Puts a restored snapshot back, over what the environment seeded. */
@@ -1510,6 +1590,7 @@ export function register(on: On) {
     }
     summarisedAgents.clear();
     for (const id of s.summarisedAgents) summarisedAgents.add(id);
+    if (s.decorations !== undefined) decorations.restore(s.decorations);
     // Only what a command set outranks the environment; the rest stays as
     // the environment seeded it, so a changed JEV_ROUTER_* holds on reload.
     // A snapshot from before `overridden` existed restores them all.
@@ -1529,6 +1610,7 @@ export function register(on: On) {
       }
       if (restore.has("compactOn")) settings.compactOn = s.compactOn;
       if (restore.has("priceCheck")) settings.priceCheck = s.priceCheck;
+      if (restore.has("display") && s.display !== undefined) settings.display = s.display;
     }
   };
 
@@ -1553,7 +1635,7 @@ export function register(on: On) {
   on("session.start", async ($, e, next) => {
     await $.command.register({
       name: "jev",
-      description: "Jev routing: status, stats, right/wrong, on/off, sticky, price, ceiling, compact, quiet/loud.",
+      description: "Jev routing: status, stats, right/wrong, on/off, display, sticky, price, ceiling, compact, quiet/loud.",
     });
     surface = await surfaceOf($);
     settings = await seedSettings($, settings);
@@ -1580,6 +1662,8 @@ export function register(on: On) {
   // that resumes the same session later is not left standing aside behind
   // an owner that no longer exists.
   on("session.end", async ($, e, next) => {
+    renderFallbackTimer?.cancel();
+    renderFallbackTimer = null;
     // What the throttled mid-turn saves have not written yet is saved first:
     // once the claim is gone, a later copy restores from the store alone.
     // Only the copy that still holds the session: one a reload replaced
@@ -1609,6 +1693,11 @@ export function register(on: On) {
       // is looked up again on the next hook, when it has — and that lookup
       // must not restore, or it would undo the clear.
       clearRouting();
+      renderFallbackTimer?.cancel();
+      renderFallbackTimer = null;
+      decorations.clear();
+      replyRouteDeco = null;
+      replyLastDeco = null;
       // A restored model to check belongs to the conversation left.
       liveModelDue = null;
       reply = [];
@@ -1674,6 +1763,11 @@ export function register(on: On) {
         // process was on (a resume's own model switch is not reported).
         sessionModel = null;
         clearRouting();
+        renderFallbackTimer?.cancel();
+        renderFallbackTimer = null;
+        decorations.clear();
+        replyRouteDeco = null;
+        replyLastDeco = null;
         liveModelDue = null;
         reply = [];
         replyAgents = new Set();
@@ -1984,6 +2078,18 @@ export function register(on: On) {
       return { text: announceReply(announce) };
     }
 
+    if (sub === "display" || sub.startsWith("display ")) {
+      const result = displayCommand(sub.slice("display".length), settings.display);
+      if (result.mode !== settings.display) {
+        overridden.add("display");
+        settings.display = result.mode;
+        if (result.mode === "auto" || result.mode === "render") fallbackToLog = false;
+        redraw($);
+      }
+      if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+      return { text: result.text };
+    }
+
     // `--sticky` as well as `sticky`: the flag spelling is what people reach
     // for, and refusing it would teach nothing.
     if (sub === "sticky" || sub.startsWith("sticky ")) {
@@ -2085,6 +2191,12 @@ export function register(on: On) {
       offered: settings.offered,
       excluded: settings.excluded,
       announce,
+      announceDetail: displayStatusText({
+        mode: settings.display,
+        renderedSurfaces: [...renderedSurfaces],
+        fallbackToLog,
+        surface,
+      }),
       attempts,
       spent,
       plan: settings.plan,
@@ -2242,6 +2354,8 @@ export function register(on: On) {
     if (!notification && !nudge) {
       reply = [];
       replyAgents = new Set();
+      replyRouteDeco = null;
+      replyLastDeco = null;
     }
 
     // A bare go-ahead continues the previous turn's work on the previous
@@ -2603,6 +2717,13 @@ export function register(on: On) {
     // copies are chained, so an outer copy sees what an inner one wrote, and
     // writes nothing a second time, whatever put two copies in the chain.
     let summarised = false;
+    // Which display channel this main-loop step uses. Read once after `surface`
+    // is known so the whole step treats its route line and summary consistently.
+    if (e.agentId === undefined && surface === null) surface = await surfaceOf($);
+    const channel = e.agentId === undefined ? effectiveChannel() : "inline";
+    /** Per-step text block decoration when drawing via `AssistantMessage`. */
+    let stepBlockIndex = -1;
+    let stepBlockDeco: MessageDecoration | null = null;
 
     // What the model streams carries a ref; a route line or summary in it is
     // one the model copied from its past replies, not one a copy wrote. The
@@ -2664,8 +2785,17 @@ export function register(on: On) {
       }
 
       for (const chunk of pieces) {
+      if (chunk.kind !== "text" && stepBlockDeco !== null) {
+        decorations.finishBlock(stepBlockDeco);
+        stepBlockDeco = null;
+      }
       if (chunk.kind === "text") {
         if (chunk.ref === undefined && SUMMARY.test(chunk.text)) summarised = true;
+        if (e.agentId === undefined && channel === "render" && chunk.index !== stepBlockIndex) {
+          if (stepBlockDeco !== null) decorations.finishBlock(stepBlockDeco);
+          stepBlockIndex = chunk.index;
+          stepBlockDeco = null;
+        }
         if (attempt && pending.has(e.turnId)) {
           // The line is this turn's either way; a copy that lost the session
           // since the turn began leaves it to the owner, once, and a line an
@@ -2686,13 +2816,55 @@ export function register(on: On) {
             yield chunk;
             continue;
           }
-          yield {
-            ...chunk,
-            text: `${liveLine(attempt)}${REPLY_SEPARATOR}${chunk.text}`,
-          };
+          const route = liveLine(attempt);
+          if (channel === "inline") {
+            yield {
+              ...chunk,
+              text: `${route}${REPLY_SEPARATOR}${chunk.text}`,
+            };
+          } else if (channel === "log") {
+            uiLog($, logLineOfRoute(route));
+            yield chunk;
+          } else {
+            // `render`: keep the model's text untouched and attach the route
+            // line to this block's decoration for `AssistantMessage`.
+            stepBlockDeco = decorations.add({ route, text: chunk.text, streaming: true });
+            replyRouteDeco = stepBlockDeco;
+            replyLastDeco = stepBlockDeco;
+            redraw($);
+            if (settings.display === "auto" && renderedSurfaces.size === 0) {
+              const routeDeco = stepBlockDeco;
+              renderFallbackTimer?.cancel();
+              renderFallbackTimer = scheduleRenderFallback($, RENDER_FALLBACK_MS, () => {
+                renderFallbackTimer = null;
+                if (inert || superseded() || !announce || renderedSurfaces.size > 0 || (settings?.display ?? "auto") !== "auto")
+                  return;
+                fallbackToLog = true;
+                if (routeDeco.route && !routeDeco.rendered && !routeDeco.routeLogged) {
+                  routeDeco.routeLogged = true;
+                  uiLog($, logLineOfRoute(routeDeco.route));
+                }
+              });
+            }
+            yield chunk;
+          }
           // Saved now, so a reload later in the turn does not write it twice.
           if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
           continue;
+        }
+        if (
+          e.agentId === undefined &&
+          channel === "render" &&
+          announce &&
+          attempt &&
+          reply.includes(attempt)
+        ) {
+          if (stepBlockDeco === null) {
+            stepBlockDeco = decorations.add({ text: chunk.text, streaming: true });
+            replyLastDeco = stepBlockDeco;
+          } else {
+            decorations.appendText(stepBlockDeco, chunk.text);
+          }
         }
       }
 
@@ -2821,11 +2993,42 @@ export function register(on: On) {
               rawSummary,
               settings?.cacheTimer === false ? null : cacheSummaryLine(cacheMarks, Date.now()),
             );
-            yield {
-              kind: "text" as const,
-              index: lastIndex + 1,
-              text: `${FOOTER_SEPARATOR}${summary}`,
-            };
+            const summaryChannel = effectiveChannel();
+            if (summaryChannel === "inline") {
+              yield {
+                kind: "text" as const,
+                index: lastIndex + 1,
+                text: `${FOOTER_SEPARATOR}${summary}`,
+              };
+            } else if (summaryChannel === "log") {
+              uiLog($, logLineOfSummary(summary));
+            } else if (replyLastDeco !== null) {
+              const targetDeco = replyLastDeco;
+              const routeDeco = replyRouteDeco;
+              targetDeco.summary = summary;
+              decorations.finishBlock(targetDeco);
+              redraw($);
+              if (settings.display === "auto" && renderedSurfaces.size === 0) {
+                renderFallbackTimer?.cancel();
+                renderFallbackTimer = scheduleRenderFallback($, RENDER_FALLBACK_MS, () => {
+                  renderFallbackTimer = null;
+                  if (inert || superseded() || !announce || renderedSurfaces.size > 0 || (settings?.display ?? "auto") !== "auto")
+                    return;
+                  fallbackToLog = true;
+                  if (routeDeco && routeDeco.route && !routeDeco.rendered && !routeDeco.routeLogged) {
+                    routeDeco.routeLogged = true;
+                    uiLog($, logLineOfRoute(routeDeco.route));
+                  }
+                  if (!targetDeco.rendered && !targetDeco.summaryLogged) {
+                    targetDeco.summaryLogged = true;
+                    uiLog($, logLineOfSummary(summary));
+                  }
+                });
+              }
+            } else {
+              // Reply closed without any assistant text block to attach to.
+              uiLog($, logLineOfSummary(summary));
+            }
             // Written once; what comes after is a new reply's worth. The
             // reply's agents are noted, so a wake-up that arrives after
             // this joins no other reply's block.
@@ -2833,6 +3036,8 @@ export function register(on: On) {
             trimSet(summarisedAgents);
             reply = [];
             replyAgents = new Set();
+            replyRouteDeco = null;
+            replyLastDeco = null;
             if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
           }
         }
@@ -2944,6 +3149,56 @@ export function register(on: On) {
     }
     if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
     return started;
+  });
+
+  // Explains the router's route line and summary block once per conversation
+  // (cached in the first user message), so the model never claims they were
+  // fabricated when running inline or resuming a session with inline markers.
+  on("prompt.context", async ($, e, next) => {
+    if (inert || superseded()) return next(e);
+    settings = await seedSettings($, settings);
+    if (snapshotKey === undefined) {
+      snapshotKey = await snapshotKeyOf($);
+      if (snapshotKey !== null && restoreOnKey)
+        applyState(restoredFrom(snapshotKey, await loadSnapshot($, snapshotKey), await ownerOf($, snapshotKey)));
+      restoreOnKey = true;
+    }
+    if (inert || superseded() || (snapshotKey && !(await ownsSession($, snapshotKey, birth, false, nonce)))) {
+      inert = true;
+      return next(e);
+    }
+    const blocks = withRouterContext(Array.isArray(e.blocks) ? e.blocks : [], enabled && announce);
+    return next({ ...e, blocks });
+  });
+
+  // Draws the route line above and the summary below each assistant reply
+  // purely on the UI layer (`AssistantMessage`), leaving the stored message
+  // (and what the model sees on subsequent turns) completely untouched.
+  on("ui.render", { component: "AssistantMessage" }, async ($, e, next) => {
+    if (inert || superseded()) return next(e);
+    if (typeof e.surface === "string" && (e.surface as string) !== "") {
+      renderedSurfaces.add(e.surface);
+      fallbackToLog = false;
+      renderFallbackTimer?.cancel();
+      renderFallbackTimer = null;
+    }
+    const mode = settings?.display ?? "auto";
+    if (!announce || mode === "inline" || mode === "log") return next(e);
+    if ("isSummary" in e.props && (e.props as { isSummary?: boolean }).isSummary === true)
+      return next(e);
+    if (typeof e.props?.text !== "string") return next(e);
+    const wasBound = decorations.has(e.requestId);
+    const deco = decorations.resolve({
+      requestId: e.requestId,
+      text: e.props.text,
+      isFirstOfReply: e.props.isFirstOfReply === true,
+    });
+    if (deco === null) return next(e);
+    if (!wasBound && snapshotKey && settings && !inert)
+      await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+    const text = decorateAssistantText(e.props.text, deco);
+    if (text === e.props.text) return next(e);
+    return next({ ...e, props: { ...e.props, text } });
   });
 
   // The footer, where a surface draws one. The announcement above is what

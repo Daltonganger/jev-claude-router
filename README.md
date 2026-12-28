@@ -160,11 +160,18 @@ When a check changed Jev's pick, the reason is written in plain words:
 | `kept opus: Jev timed out after 1500ms` | Jev did not answer in time; the turn stayed on the tier already running. |
 | `> ⚠️ not routed: <reason>` | Routing failed with nothing running to stay on; the turn ran on the session model. |
 
-The line is part of the reply's text because that is the one channel every
-Claude Code surface draws: terminal, desktop app and IDE. The app's own model
-picker does not change, since the router rewrites individual requests, not
-the session. In the terminal the session-mode footer also shows the route
-(`jev: opus, medium effort`).
+By default (`JEV_ROUTER_DISPLAY=auto`), the route line and summary are drawn on
+the UI layer via `ui.render` (`AssistantMessage`), leaving the stored assistant
+message untouched so Claude never sees them in its own replies (and never claims
+it fabricated them). If a surface does not raise `AssistantMessage`, the router
+automatically falls back to `$.ui.log` (also hidden from the model); in headless
+runs (`claude -p`, with no UI surface) it falls back to inline text. Alongside
+that, a short cached `prompt.context` note explains the markers to Claude for
+inline turns and resumed sessions with older inline lines. Run `/jev` to see
+which channel is active on your surface, or switch with `/jev display`. The
+app's own model picker does not change, since the router rewrites individual
+requests, not the session. In the terminal the session-mode footer also shows
+the route (`jev: opus, medium effort`).
 
 ### The summary
 
@@ -468,6 +475,7 @@ is left alone.
 | `/jev tiers` | Show which tiers are offered to Jev. |
 | `/jev tiers off fable` | Drop one or more tiers from the question entirely. |
 | `/jev tiers on fable` | Bring a dropped tier back. |
+| `/jev display`, `/jev display auto\|render\|log\|inline` | Show or change how the route line and summary are drawn (`auto`: `AssistantMessage` with `ui.log` fallback; `inline`: inside the reply text). |
 | `/jev compact`, `/jev compact on`, `/jev compact off` | Show or toggle compaction by Jev. |
 | `/jev stats`, `/jev stats 24h`, `/jev stats 30d` | How routing went over a window (7 days by default), from the ledger: turns per tier, who decided and how fast, with several providers how often each was asked, won, lost, failed or timed out and its median answer time, unrouted turns and why, spend against the same tokens on always-sonnet and always-opus, and your verdicts. |
 | `/jev right` | Agree with the tier Jev named on this chat's last routed turn (not a subagent's, not another chat's); the reply names the turn. |
@@ -562,6 +570,7 @@ flattered by them, so choose on one set and confirm on another that shares nothi
 | `JEV_ROUTER_UPGRADE_MAX` | `1` | Dollars an upgrade may cost over staying (a plain number, `$` allowed), or `off`. |
 | `JEV_ROUTER_CACHE_TTL` | `1h` | Cache lifetime used for pricing: `1h` (what Claude Code writes) or `5m`. |
 | `JEV_ROUTER_CACHE_TIMER` | on | The live [cache countdown](#the-cache-countdown) in the footer; `0` turns it off. |
+| `JEV_ROUTER_DISPLAY` | `auto` | How the route line and summary are shown: `auto` (renders via `AssistantMessage` so the model never sees them, falls back to `$.ui.log` if `AssistantMessage` is not raised, and `inline` in headless `-p`), `render`, `log`, or `inline`. |
 | `JEV_ROUTER_CEILING` | `xhigh` | Effort ceiling: an effort for all tiers, or per tier, e.g. `fable:medium,opus:high`. |
 | `JEV_ROUTER_EXCLUDE` | | Tiers not offered to Jev at session start, e.g. `fable,haiku` (commas, semicolons or spaces); `/jev tiers` toggles this per session. |
 | `JEV_ROUTER_PLAN` | | `pro`, `max` or `api`: the tiers the plan does not cover are not offered, on top of `JEV_ROUTER_EXCLUDE`. Pro leaves out `fable` (an assumption, corrected in `catalog.json`), except during an offer that puts it in Pro's limits: the Fable 5.2 launch week, until 16 November 2026 23:59 PT, offers it, and a session still open when the offer ends drops it on its next turn. max and api leave out nothing. Unset offers every tier. `/jev tiers on fable` brings one back for a session. |

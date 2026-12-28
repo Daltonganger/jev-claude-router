@@ -527,6 +527,8 @@ export type Status = {
   offered: readonly Tier[];
   excluded: readonly Tier[];
   announce: boolean;
+  /** How announcements are currently delivered (e.g. AssistantMessage, ui.log fallback, inline). */
+  announceDetail?: string;
   attempts: readonly Attempt[];
   /** Dollars across every turn the router saw this session, at list price. */
   spent: number;
@@ -1281,7 +1283,7 @@ export function statusReport(status: Status): string {
   lines.push(`  cache     ${cacheLine(status)}`);
   lines.push(`  tiers     ${status.offered.join(", ")}`);
   lines.push(
-    `  announce  ${status.announce ? "on, a line per turn" : "off (/jev loud)"}`,
+    `  announce  ${status.announce ? (status.announceDetail ?? "on, a line per turn") : "off (/jev loud)"}`,
   );
   // Derived from `offered`, not the raw `excluded` field: `offeredTiers`
   // falls back to the full ladder when every tier is named excluded (an
@@ -1749,7 +1751,7 @@ export class ImitationFilter<C extends { kind: "text"; index: number; text: stri
  */
 export function unknownCommandReply(arg: string, legacy: boolean): string {
   const usage =
-    "/jev (status), stats [24h|7d|30d], right, wrong <tier>, on, off, quiet, loud, sticky [off|0.6], price [on|off], " +
+    "/jev (status), stats [24h|7d|30d], right, wrong <tier>, on, off, quiet, loud, display [auto|render|log|inline], sticky [off|0.6], price [on|off], " +
     "compact [on|off], tiers [on|off <tier>], ceiling <effort> [tiers], " +
     "or an effort on its own (/jev xhigh fable).";
   return legacy

@@ -15,7 +15,7 @@ import { register } from "../hooks/register.ts";
 WINDOW_TOKENS.haiku = 200_000;
 
 /** What the plugin sends the router. */
-type Question = { text: string; levels: number[]; previous?: number; previous_effort?: string; client: string };
+type Question = { text: string; levels: number[]; offer_levels?: number[]; previous?: number; previous_effort?: string; client: string };
 
 /**
  * Drives the real `register` with a fake engine: captures the hooks it
@@ -94,8 +94,9 @@ function load(
         asked.push({ url, authorization: init?.headers?.authorization, body });
         const good = !failing;
         failing = false;
-        // As the real one: never a level that was not offered.
-        const level = body.levels.reduce((best, l) =>
+        // As the real one: never a level that was not offered, and those of an offer only while it runs.
+        const open = [...body.levels, ...(answer.offer ? (body.offer_levels ?? []) : [])];
+        const level = open.reduce((best, l) =>
           Math.abs(l - Number(answer.level)) < Math.abs(best - Number(answer.level)) ? l : best,
         );
         return {
@@ -4731,6 +4732,40 @@ describe("register: on Pro nothing ever runs on Fable", () => {
     const asked = kit.fetches();
     assert.equal(await spawn(kit, "sonnet"), "sonnet", "any other named model is the caller's");
     assert.equal(kit.fetches(), asked);
+  });
+
+  test("while an offer runs it can be chosen, named and asked for by a subagent, until the router says otherwise", async () => {
+    const until = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const kit = await started();
+    kit.setTier("fable", "xhigh", { offer: until });
+    assert.equal(await turn(kit, "o1", "use fable and plan it"), "claude-fable-5-2", "named in the very first prompt");
+    assert.deepEqual([kit.asked()[0]!.body.levels, kit.asked()[0]!.body.offer_levels], [[0, 1, 2], [3]]);
+    assert.equal(await turn(kit, "o2", "design the migration"), "claude-fable-5-2");
+    assert.equal(await spawn(kit, "fable"), "fable");
+    assert.match((await run(kit, "")).text, new RegExp(`plan\\s+pro, with fable through ${until}`));
+    kit.fail();
+    assert.equal(await turn(kit, "o3", "and the rollback?"), "claude-fable-5-2", "no answer: it stays where it was");
+    // Switched off on the page before its last day.
+    kit.setTier("fable", "xhigh");
+    assert.equal(await turn(kit, "o4", "use fable and plan the rollback"), "claude-opus-5-6");
+    assert.equal(await spawn(kit, "fable"), "claude-opus-5-6");
+    assert.match((await run(kit, "")).text, /plan\s+pro: fable never chosen/);
+  });
+
+  test("an offer that is over opens nothing, and /jev tiers off keeps Fable out of one that runs", async () => {
+    const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const over = await started();
+    over.setTier("fable", "xhigh", { offer: day(1) });
+    assert.equal(await turn(over, "e1", "design the migration"), "claude-fable-5-2");
+    over.setTier("opus", "high", { offer: day(-1) });
+    assert.equal(await turn(over, "e2", "use fable and plan it"), "claude-opus-5-6");
+    assert.equal(await spawn(over, "fable"), "claude-opus-5-6");
+    const dropped = await started();
+    dropped.setTier("fable", "xhigh", { offer: day(1) });
+    await run(dropped, "tiers off fable");
+    await turn(dropped, "e3", "design the migration");
+    assert.equal(dropped.asked()[0]!.body.offer_levels, undefined);
+    assert.equal(await turn(dropped, "e4", "use fable and plan it"), "claude-opus-5-6");
   });
 
   test("on Max a subagent that names it gets it", async () => {

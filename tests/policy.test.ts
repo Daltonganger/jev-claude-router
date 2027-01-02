@@ -16,6 +16,7 @@ import {
   forcedDecision,
   MODEL_OF,
   offeredTiers,
+  planExcludes,
   overrideAllowedOf,
   parseOverride,
   planOf,
@@ -68,6 +69,10 @@ describe("the tiers on offer", () => {
     assert.deepEqual(offeredTiers([], "max"), [...TIERS]);
     assert.deepEqual(offeredTiers([], "api"), [...TIERS]);
     assert.deepEqual(offeredTiers(["haiku"], "pro"), ["sonnet", "opus"]);
+    assert.deepEqual(offeredTiers([], "pro", "2999-01-01"), [...TIERS], "in an offer");
+    assert.deepEqual(offeredTiers([], "pro", "2026-11-16"), ["haiku", "sonnet", "opus"], "after one");
+    const lastSecond = Date.parse("2027-01-16T23:59:59Z");
+    assert.deepEqual([planExcludes("pro", "2027-01-16", lastSecond), planExcludes("pro", "2027-01-16", lastSecond + 1000)], [[], ["fable"]], "through its last day");
     assert.deepEqual(offeredTiers(["haiku", "sonnet", "opus"], "pro"), ["haiku", "sonnet", "opus"], "never Fable as what is left");
   });
 

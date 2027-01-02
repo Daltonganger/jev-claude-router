@@ -43,6 +43,10 @@ like any other. Pro is also what an unset `JEV_ROUTER_PLAN` means. The one way
 left is your own: a Fable you choose with `/model` still answers a turn the
 plugin leaves alone.
 
+**When Anthropic includes Fable in Pro for a while**, set the last day of that
+offer on the router. Every machine uses it from its next prompt, and stops by
+itself after that day. `/jev` shows it in the plan line.
+
 ## Quick start
 
 1. **Have a router** that answers `POST /v1/decide` ([below](#the-router)).
@@ -178,16 +182,18 @@ Any server will do that answers this request over https:
 POST /v1/decide
 Authorization: Bearer <ROUTER_API_KEY>
 
-{ "text": "fix the flaky login test", "levels": [0, 1, 2],
+{ "text": "fix the flaky login test", "levels": [0, 1, 2], "offer_levels": [3],
   "previous": 1, "previous_effort": "medium", "client": "Claude Code" }
 ```
 
 ```json
 { "level": 2, "score": 2.04, "domain": "code", "effort": "high",
-  "held": null, "decider": "mobius-1", "failed": null, "ms": 212 }
+  "held": null, "decider": "mobius-1", "failed": null, "ms": 212, "offer": null }
 ```
 
-`level` is one of `levels`. `previous` is what the conversation runs on, absent
+`level` is one of `levels`. `offer_levels` are the ones your plan covers only
+during an offer: they count while `offer` names its last day (`2027-01-16`, UTC)
+and not otherwise. `previous` is what the conversation runs on, absent
 at its start. `held` says in a few words why the conversation stays although
 its score falls elsewhere. `failed` says why no decision model answered; `level`
 is then where the conversation was.

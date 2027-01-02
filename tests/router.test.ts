@@ -64,7 +64,7 @@ describe("asking the router", () => {
     assert.deepEqual(asked, {
       ok: true,
       ms: 190,
-      answer: { tier: "opus", score: 1.83, domain: "code", effort: "high", held: null, decider: "mobius-1", failed: null },
+      answer: { tier: "opus", score: 1.83, domain: "code", effort: "high", held: null, decider: "mobius-1", failed: null, offer: null },
     });
   });
 
@@ -73,6 +73,17 @@ describe("asking the router", () => {
     await k.ask();
     assert.deepEqual(Object.keys(k.body()).sort(), ["client", "levels", "text"]);
     assert.equal(k.body().client, "Claude Code (subagent)");
+  });
+
+  test("a tier the plan covers only during an offer is accepted only with one", async () => {
+    const pro = { offered: ["haiku", "sonnet", "opus"], onOffer: ["fable"] } as const;
+    const open = kit(pro, reply({ level: 3, offer: "2027-01-16" }));
+    const asked = await open.ask();
+    assert.deepEqual([open.body().levels, open.body().offer_levels], [[0, 1, 2], [3]]);
+    assert.ok(asked.ok);
+    assert.deepEqual([asked.answer.tier, asked.answer.offer], ["fable", "2027-01-16"]);
+    for (const offer of [null, undefined, "", "yes", true, 20270116])
+      assert.equal((await kit(pro, reply({ level: 3, offer })).ask()).ok, false, String(offer));
   });
 
   test("with no router set up, or nothing to ask, no request goes out", async () => {

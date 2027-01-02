@@ -18,7 +18,7 @@ import {
   forcedDecision,
   MODEL_OF,
   offeredTiers,
-  PLAN_EXCLUDES,
+  planExcludes,
   priceHold,
   TIERS,
   withCeiling,
@@ -470,6 +470,8 @@ export type Status = {
   surface: string | null;
   router: Router;
   plan: Plan;
+  /** The last day of an offer that opens every tier on this plan, if one runs. */
+  offer: string | null;
   /** The tiers that can be chosen. */
   offered: readonly Tier[];
   /** The price checks, and the most an upgrade may cost over staying (null for no limit). */
@@ -908,8 +910,17 @@ export function statusReport(status: Status): string {
       ? `  router    ${new URL(status.router.url).host}: the decision models, scores and thresholds are on its web page`
       : `  router    NOT SET UP — ${words(status.router.reason)}; nothing will route`,
   );
-  const left = PLAN_EXCLUDES[status.plan];
-  lines.push(`  plan      ${status.plan}${left.length > 0 ? `: ${left.join(", ")} never chosen (JEV_ROUTER_PLAN=max or api)` : ""}`);
+  const left = planExcludes(status.plan, status.offer);
+  const opened = planExcludes(status.plan).filter((t) => !left.includes(t));
+  lines.push(
+    `  plan      ${status.plan}${
+      left.length > 0
+        ? `: ${left.join(", ")} never chosen, unless the router's page names the last day of an offer`
+        : opened.length > 0
+          ? `, with ${opened.join(", ")} through ${status.offer} (an offer, set on the router's page)`
+          : ""
+    }`,
+  );
   const off = TIERS.filter((t) => !status.offered.includes(t) && !left.includes(t));
   lines.push(`  tiers     ${status.offered.join(", ")}${off.length > 0 ? ` (off: ${off.join(", ")})` : ""}`);
   lines.push(
@@ -1380,29 +1391,30 @@ export function announceReply(announce: boolean): string {
  * (`/jev off` is for that), and so is turning on one the plan does not cover:
  * that would run it on paid credits.
  */
-export function tiersCommand(rest: string, off: readonly Tier[], plan: Plan): { off: Tier[]; text: string } {
+export function tiersCommand(rest: string, off: readonly Tier[], plan: Plan, offer: string | null = null): { off: Tier[]; text: string } {
+  const excluded = planExcludes(plan, offer);
   const say = (text: string, next: readonly Tier[] = off) => ({ off: [...next], text });
   // Commas and semicolons separate as spaces do, as JEV_ROUTER_EXCLUDE reads them.
   const [onOff, ...names] = rest.trim().toLowerCase().split(/[\s,;]+/).filter(Boolean);
-  if (onOff === undefined) return say(tiersReply(off, plan));
+  if (onOff === undefined) return say(tiersReply(off, plan, offer));
   if (onOff !== "on" && onOff !== "off")
     return say(`"${onOff}" is not on or off. /jev tiers off haiku drops a tier, /jev tiers on haiku brings it back.`);
   if (names.length === 0) return say(`Name at least one tier: ${TIERS.join(", ")}. /jev tiers ${onOff} haiku.`);
   const unknown = names.filter((n) => !(TIERS as string[]).includes(n));
   if (unknown.length > 0)
     return say(`"${unknown.join(", ")}" ${unknown.length === 1 ? "is" : "are"} not a tier. Use ${TIERS.join(", ")}.`);
-  const paid = names.filter((n) => PLAN_EXCLUDES[plan].includes(n as Tier));
+  const paid = names.filter((n) => excluded.includes(n as Tier));
   if (onOff === "on" && paid.length > 0)
-    return say(`${paid.join(", ")} is not in the ${plan} plan and would run on paid credits, so the router never chooses it. JEV_ROUTER_PLAN names another plan.`);
+    return say(`${paid.join(", ")} is not in the ${plan} plan and would run on paid credits, so the router never chooses it. In an offer? Set its last day on the router's web page; JEV_ROUTER_PLAN names another plan.`);
   const next = TIERS.filter((t) => (names.includes(t) ? onOff === "off" : off.includes(t)));
-  if (TIERS.every((t) => next.includes(t) || PLAN_EXCLUDES[plan].includes(t)))
+  if (TIERS.every((t) => next.includes(t) || excluded.includes(t)))
     return say("At least one tier has to stay on. /jev off turns routing off entirely.");
-  return say(tiersReply(next, plan), next);
+  return say(tiersReply(next, plan, offer), next);
 }
 
-function tiersReply(off: readonly Tier[], plan: Plan): string {
-  const on = offeredTiers(off, plan);
-  const dropped = TIERS.filter((t) => !on.includes(t) && !PLAN_EXCLUDES[plan].includes(t));
+function tiersReply(off: readonly Tier[], plan: Plan, offer: string | null): string {
+  const on = offeredTiers(off, plan, offer);
+  const dropped = TIERS.filter((t) => !on.includes(t) && !planExcludes(plan, offer).includes(t));
   return dropped.length === 0
     ? `The router chooses from ${on.join(", ")}. /jev tiers off haiku drops one.`
     : `The router chooses from ${on.join(", ")}; ${dropped.join(", ")} off. /jev tiers on brings one back.`;

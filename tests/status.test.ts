@@ -70,6 +70,7 @@ const base: Status = {
   surface: "desktop",
   router: routerOf("https://router.example", "test-key"),
   plan: "max",
+  offer: null,
   offered: TIERS,
   price: true,
   upgradeMax: 1,
@@ -110,7 +111,7 @@ describe("status report", () => {
   test("the plan says what it leaves out, and a tier turned off is named apart from that", () => {
     assert.match(statusReport(base), /plan\s+max\n  tiers     haiku, sonnet, opus, fable\n/);
     const pro = { ...base, plan: "pro" as const, offered: ["sonnet", "opus"] as const };
-    assert.match(statusReport(pro), /plan\s+pro: fable never chosen .*\n  tiers     sonnet, opus \(off: haiku\)\n/);
+    assert.match(statusReport(pro), /plan\s+pro: fable never chosen.*\n  tiers     sonnet, opus \(off: haiku\)\n/);
   });
 
   test("the price line says what a switch may cost", () => {
@@ -640,7 +641,8 @@ describe("the tiers subcommand", () => {
   test("a tier the plan does not cover cannot be turned on", () => {
     const r = tiersCommand("on fable", [], "pro");
     assert.deepEqual(r.off, []);
-    assert.match(r.text, /fable is not in the pro plan and would run on paid credits/);
+    assert.match(r.text, /fable is not in the pro plan and would run on paid credits.*last day on the router's web page/);
+    assert.deepEqual(tiersCommand("on fable", off("fable"), "pro", "2999-01-01").off, [], "in an offer it can");
   });
 
   test("the last tier cannot be turned off, and Fable on Pro is not one that is left", () => {

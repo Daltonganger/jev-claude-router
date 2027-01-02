@@ -107,9 +107,18 @@ export type Plan = "pro" | "max" | "api";
 /**
  * The tiers a plan does not cover. Fable is not in Pro's usage limits: it runs
  * on paid usage credits from the first token (support.claude.com, article
- * 15424964), so on Pro nothing here ever chooses it.
+ * 15424964), so on Pro nothing here ever chooses it, save while an offer runs.
  */
-export const PLAN_EXCLUDES: Record<Plan, readonly Tier[]> = { pro: ["fable"], max: [], api: [] };
+const PLAN_EXCLUDES: Record<Plan, readonly Tier[]> = { pro: ["fable"], max: [], api: [] };
+
+/**
+ * What the plan leaves out today. Anthropic now and then includes Fable in Pro
+ * for a week; the last day of such an offer is set on the router's page, and
+ * comes with every answer. It ends by itself, also when no answer comes.
+ */
+export function planExcludes(plan: Plan, offer: string | null = null, now = Date.now()): readonly Tier[] {
+  return offer !== null && new Date(now).toISOString().slice(0, 10) <= offer ? [] : PLAN_EXCLUDES[plan];
+}
 
 /** `JEV_ROUTER_PLAN`. Anything but `max` or `api`, or nothing at all, is Pro: the plan on which a guess costs nothing. */
 export function planOf(raw: string | undefined): Plan {
@@ -122,8 +131,9 @@ export function planOf(raw: string | undefined): Plan {
  * the ones turned off. Turning off every one of them turns off none, since a
  * turn has to run somewhere; the plan's own exclusions always stand.
  */
-export function offeredTiers(off: Iterable<Tier>, plan: Plan): Tier[] {
-  const covered = TIERS.filter((t) => !PLAN_EXCLUDES[plan].includes(t));
+export function offeredTiers(off: Iterable<Tier>, plan: Plan, offer: string | null = null): Tier[] {
+  const left = planExcludes(plan, offer);
+  const covered = TIERS.filter((t) => !left.includes(t));
   const dropped = new Set(off);
   const kept = covered.filter((t) => !dropped.has(t));
   return kept.length > 0 ? kept : covered;

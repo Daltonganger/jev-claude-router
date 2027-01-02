@@ -25,6 +25,9 @@ plan, prompt cache, price and context window. **Needs a router that answers
 - **Fable is never chosen on Pro.** Not by the router, not by "use fable" in a
   prompt, not with `/jev tiers on fable`, and not by a subagent that names it.
   An unset or unknown `JEV_ROUTER_PLAN` now means Pro.
+- **An offer that includes Fable in Pro is one date on the router.** It opens
+  Fable on every machine from the next prompt, and closes by itself after its
+  last day. It replaces the offers that were built into the plugin.
 - **A short "yes" is judged with the work it answers.** It goes to the router
   with the tier and effort the conversation runs on, in any language, where a
   list of English go-aheads used to skip the question.
@@ -42,7 +45,7 @@ plan, prompt cache, price and context window. **Needs a router that answers
 - The local ledger with `/jev stats`, `/jev right` and `/jev wrong`: the router
   keeps the history. The first save deletes the old records from the plugin store.
 - `catalog.json` and the Models API sync. A new model is a change in two tables.
-- The temporary plan offers, and the bench for decision models.
+- The bench for decision models.
 
 ## After 1.2.0, on main without a number
 

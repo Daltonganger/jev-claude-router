@@ -64,6 +64,8 @@ export type Answer = {
   decider: string | null;
   /** Why none did: `tier` is then where the conversation was, or the router's fallback. */
   failed: string | null;
+  /** The last day of the offer that runs now, in which the plan covers every tier. */
+  offer: string | null;
 };
 
 export type Asked = { ok: true; answer: Answer; ms: number } | { ok: false; reason: string; ms: number };
@@ -75,6 +77,8 @@ export type AskArgs = {
   router: Router;
   text: string;
   offered: readonly Tier[];
+  /** The tiers the plan covers only during an offer: whether one runs is the router's to say. */
+  onOffer?: readonly Tier[];
   /** What the conversation runs on, for the router to hold it there or move it. */
   running?: Decision | null;
   /** Who asks, for the router's history. */
@@ -101,6 +105,7 @@ export async function askRouter(args: AskArgs): Promise<Asked> {
   const body = {
     text: args.text,
     levels: args.offered.map((t) => TIERS.indexOf(t)),
+    ...(args.onOffer?.length ? { offer_levels: args.onOffer.map((t) => TIERS.indexOf(t)) } : {}),
     ...(running ? { previous: TIERS.indexOf(running.tier), previous_effort: running.effort } : {}),
     client: args.client ?? "Claude Code",
   };
@@ -134,7 +139,7 @@ export async function askRouter(args: AskArgs): Promise<Asked> {
     }
     if (!response) return failed("no response");
     if (!response.ok) return failed(`HTTP ${response.status}`);
-    const answer = answerOf(response.text, args.offered);
+    const answer = answerOf(response.text, args.offered, args.onOffer);
     return answer === null ? failed("answered something else than a decision") : { ok: true, answer, ms: now() - started };
   } catch (error) {
     return failed(`request failed: ${shortError(error, router.key)}`);
@@ -145,7 +150,7 @@ export async function askRouter(args: AskArgs): Promise<Asked> {
 }
 
 /** The router's reply as an answer, or null when it is not one. */
-export function answerOf(text: string, offered: readonly Tier[] = TIERS): Answer | null {
+export function answerOf(text: string, offered: readonly Tier[] = TIERS, onOffer: readonly Tier[] = []): Answer | null {
   let raw: Record<string, unknown>;
   try {
     raw = JSON.parse(text);
@@ -153,9 +158,10 @@ export function answerOf(text: string, offered: readonly Tier[] = TIERS): Answer
     return null;
   }
   if (typeof raw !== "object" || raw === null) return null;
-  const tier = TIERS[raw.level as number];
-  if (tier === undefined || !offered.includes(tier)) return null;
   const words = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
+  const tier = TIERS[raw.level as number];
+  const offer = /^\d{4}-\d\d-\d\d$/.test(words(raw.offer) ?? "") ? (raw.offer as string) : null;
+  if (tier === undefined || !(offered.includes(tier) || (offer !== null && onOffer.includes(tier)))) return null;
   return {
     tier,
     score: typeof raw.score === "number" && Number.isFinite(raw.score) ? raw.score : null,
@@ -164,6 +170,7 @@ export function answerOf(text: string, offered: readonly Tier[] = TIERS): Answer
     held: words(raw.held),
     decider: words(raw.decider),
     failed: words(raw.failed),
+    offer,
   };
 }
 

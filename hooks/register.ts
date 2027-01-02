@@ -42,7 +42,7 @@ import {
   offeredTiers,
   overrideAllowedOf,
   parseOverride,
-  PLAN_EXCLUDES,
+  planExcludes,
   planOf,
   priceCheckOf,
   sessionDecision,
@@ -295,9 +295,10 @@ type Settings = {
   /** Where to ask; or why not, which every turn then says. */
   router: Router;
   plan: Plan;
-  /** Tiers turned off, and what is left of the plan's to choose from. */
+  /** The last day of an offer that opens the whole ladder on this plan, as the router last said. */
+  offer: string | null;
+  /** Tiers turned off. */
   off: readonly Tier[];
-  offered: readonly Tier[];
   ceiling: Ceiling;
   ttl: Ttl;
   /** The live countdown of the prompt cache. */
@@ -320,13 +321,11 @@ type Settings = {
  */
 async function seedSettings($: Engine, current: Settings | null): Promise<Settings> {
   if (current !== null) return current;
-  const plan = planOf(await $.env.get("JEV_ROUTER_PLAN"));
-  const off = [...excludedTiers(await $.env.get("JEV_ROUTER_EXCLUDE"))];
   return {
     router: routerOf(await $.env.get("ROUTER_BASE_URL"), await $.env.get("ROUTER_API_KEY")),
-    plan,
-    off,
-    offered: offeredTiers(off, plan),
+    plan: planOf(await $.env.get("JEV_ROUTER_PLAN")),
+    offer: null,
+    off: [...excludedTiers(await $.env.get("JEV_ROUTER_EXCLUDE"))],
     ceiling: ceilingOf(await $.env.get("JEV_ROUTER_CEILING")),
     ttl: ttlOf(await $.env.get("JEV_ROUTER_CACHE_TTL")),
     cacheTimer: cacheTimerOn(await $.env.get("JEV_ROUTER_CACHE_TIMER")),
@@ -343,22 +342,30 @@ async function seedSettings($: Engine, current: Settings | null): Promise<Settin
  * task's notification quotes (the agent's whole result, files it read) never
  * leaves: it is cut out of the text first.
  */
-function ask($: Engine, settings: Settings, text: string, more: Pick<AskArgs, "running" | "client" | "signal">): Promise<Asked> {
-  return askRouter({
+async function ask($: Engine, settings: Settings, text: string, more: Pick<AskArgs, "running" | "client" | "signal">): Promise<Asked> {
+  const asked = await askRouter({
     fetch: (url, init) => $.http.fetch(url, init),
     sleep: (ms, options) => $.clock.sleep(ms, options),
     router: settings.router,
-    offered: settings.offered,
+    offered: offeredTiers(settings.off, settings.plan),
+    onOffer: planExcludes(settings.plan).filter((t) => !settings.off.includes(t)),
     text: hasNotification(text) ? notificationStateOf(text) : text,
     ...more,
   });
+  if (asked.ok) settings.offer = asked.answer.offer;
+  return asked;
+}
+
+/** The tiers that can be chosen now. */
+function offeredBy(settings: Settings): Tier[] {
+  return offeredTiers(settings.off, settings.plan, settings.offer);
 }
 
 /** Whether a spawn names a model the plan does not cover: a full id, or a tier's own alias. */
-function outsidePlan(model: unknown, plan: Plan): boolean {
+function outsidePlan(model: unknown, { plan, offer }: Settings): boolean {
   if (typeof model !== "string") return false;
   const tier = TIER_ALIAS.exec(model)?.[1]?.toLowerCase() ?? tierOfModel(model);
-  return PLAN_EXCLUDES[plan].some((t) => t === tier);
+  return planExcludes(plan, offer).some((t) => t === tier);
 }
 
 /**
@@ -1163,16 +1170,10 @@ export function register(on: On) {
     for (const k of s.overridden) overridden.add(k);
     if (settings !== null) {
       if (overridden.has("ceiling")) settings.ceiling = s.ceiling;
-      if (overridden.has("off")) setOff(settings, s.off);
+      if (overridden.has("off")) settings.off = s.off;
       if (overridden.has("priceCheck")) settings.priceCheck = s.priceCheck;
       if (overridden.has("display")) settings.display = s.display;
     }
-  };
-
-  /** Turns tiers off, and works out what is left to choose from. */
-  const setOff = (s: Settings, off: readonly Tier[]) => {
-    s.off = off;
-    s.offered = offeredTiers(off, s.plan);
   };
 
   /** Takes up the session a hook found, restoring what was saved of it. */
@@ -1489,9 +1490,9 @@ export function register(on: On) {
     }
 
     if (sub === "tiers" || sub.startsWith("tiers ")) {
-      const result = tiersCommand(sub.slice("tiers".length), settings.off, settings.plan);
+      const result = tiersCommand(sub.slice("tiers".length), settings.off, settings.plan, settings.offer);
       if (result.off.join() !== settings.off.join()) overridden.add("off");
-      setOff(settings, result.off);
+      settings.off = result.off;
       await saveSnapshot($, draft());
       return { text: result.text };
     }
@@ -1526,7 +1527,8 @@ export function register(on: On) {
       surface,
       router: settings.router,
       plan: settings.plan,
-      offered: settings.offered,
+      offer: settings.offer,
+      offered: offeredBy(settings),
       price: settings.priceCheck,
       upgradeMax: settings.upgradeMax,
       ceiling: settings.ceiling,
@@ -1579,7 +1581,7 @@ export function register(on: On) {
       running = unconfirmed.was;
       unconfirmed = null;
     }
-    const { offered, ceiling } = settings;
+    const { ceiling } = settings;
     // What the person typed is graded. A finished task's notification and the
     // engine's own nudge (which carries no text at all) say nothing about the
     // work: they go on with the last turn's decision, without a round trip.
@@ -1588,7 +1590,7 @@ export function register(on: On) {
     const typed = !notification && !nudge;
     // `NOJEV` first: the turn is not the router's, whatever else it says.
     const bypass = typed && skipsRouter(e.text);
-    const forced = typed && !bypass && settings.allowOverride ? parseOverride(e.text, offered) : null;
+    const forced = typed && !bypass && settings.allowOverride ? parseOverride(e.text, offeredTiers(settings.off, settings.plan)) : null;
     // A restored session model is checked against the engine's once: when
     // it has changed, a placeholder seeded from the old one no longer says
     // what the session runs on, and holding to it would send a model the
@@ -1681,7 +1683,7 @@ export function register(on: On) {
     } else if (!typed) {
       attempt =
         continueFrom !== null
-          ? continuationOf(e.text, continueFrom, ceiling, reported ?? lastUsage?.context ?? null, offered)
+          ? continuationOf(e.text, continueFrom, ceiling, reported ?? lastUsage?.context ?? null, offeredBy(settings))
           : continuationSkipped(e.text);
       attempt.kind = nudge ? "nudge" : "notify";
       // The row and the summary name the task, in place of the XML.
@@ -1700,13 +1702,18 @@ export function register(on: On) {
               ...(cacheExpired ? { cold: true } : {}),
             }
           : undefined;
+      const asked: Asked =
+        asking === null ? { ok: false, reason: "you named the tier, so the router was not asked", ms: 0 } : await asking;
+      // Whether an offer opens the plan's other tiers came with the answer, so
+      // only now can the prompt name one of those.
+      const offered = offeredBy(settings);
       attempt = attemptOf(
         e.text,
-        asking === null ? { ok: false, reason: "you named the tier, so the router was not asked", ms: 0 } : await asking,
+        asked,
         offered,
         {
           running,
-          forced,
+          forced: forced ?? (settings.allowOverride ? parseOverride(e.text, offered) : null),
           ceiling,
           upgradeMax: settings.upgradeMax,
           price: settings.priceCheck,
@@ -2318,7 +2325,7 @@ export function register(on: On) {
     // A spawn the router leaves alone still belongs to the reply that made
     // it, and the reply's summary waits for it like any other.
     settings = await seedSettings($, settings);
-    const unpaid = outsidePlan(e.model, settings.plan);
+    const unpaid = outsidePlan(e.model, settings);
     if (!enabled || e.fork || (e.model !== undefined && !unpaid) || typeof e.prompt !== "string") {
       const started = await next(e);
       if (started.agentId !== undefined) replyAgents.add(started.agentId);
@@ -2345,7 +2352,7 @@ export function register(on: On) {
       "decision" in attempt
         ? { ...e, model: attempt.decision.model }
         : unpaid
-          ? { ...e, model: MODEL_OF[settings.offered.at(-1)!] }
+          ? { ...e, model: MODEL_OF[offeredBy(settings).at(-1)!] }
           : e,
     );
     // Recorded once it started: a spawn another hook denied ran nowhere,

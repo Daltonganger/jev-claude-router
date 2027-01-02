@@ -1,18 +1,15 @@
 /**
- * The routing policy: which tiers exist, what Jev is told each one is for,
- * and how Jev's answers become a model and an effort level.
+ * What is Claude's own in routing: the tiers and their models, what the plan
+ * covers, and what a switch may cost. Which tier a prompt belongs on is
+ * 2631-Router's to say (router.ts), by the same rules as for every other
+ * client.
  *
  * Nothing here touches the engine or the network, so it runs under plain
  * `node` in tests.
  */
 
-import { sameModelAs,
-  effortKeepsCache,
-  baseModel,
-  fitsWindow,
-  tierOfModel,
-  type SwitchVerdict,
-} from "./pricing.ts";
+import type { Answer } from "./router.ts";
+import { fitsWindow, sameModelAs, tierOfModel, type SwitchVerdict } from "./pricing.ts";
 
 export type Tier = "haiku" | "sonnet" | "opus" | "fable";
 
@@ -23,87 +20,58 @@ export type Decision = {
   tier: Tier;
   model: string;
   effort: Effort;
-  /** Jev's confidence in the tier, 0 to 1. The gateway rounds to 2 places. */
-  confidence: number;
-  /** Who answered, when it was not Jev (e.g. 2631-router), for the route line. Absent for Jev. */
-  decider?: string;
   /**
-   * Jev's confidence in the effort score, separately. Measured 2026-09-22:
-   * the two move independently (tier 0.81 with effort 0.49 on the same
-   * prompt), and effort confidence is lowest on terse follow-ups, which is
-   * where an effort flip is least worth paying for. 0 when the answer
-   * carried none.
+   * Nobody chose this tier: it is what the session was running on. Its cache
+   * is real, so a switch away is priced against it, but no go-ahead continues
+   * it.
    */
-  effortConfidence?: number;
+  session?: true;
+  /** The router's score, 0 to 3, and the kind of question that weighed most. Absent when it was not asked. */
+  score?: number;
+  domain?: string;
+  /** The decision model that answered. */
+  decider?: string;
+  /** Why the router kept the conversation where it was although the score falls in another level. */
+  stayed?: string;
   /**
-   * The tier Jev named, when stickiness kept the turn on the previous one
-   * instead. Absent on a turn that went where Jev pointed. Kept so the route
-   * line can say a hold happened; a hold nobody can see is indistinguishable
-   * from a router that is not running.
+   * Why there was no score (the router out of reach, or no decision model
+   * answering it), when the turn ran on a tier all the same.
+   */
+  failed?: string;
+  /**
+   * The tier the router named, when the price or the window kept the turn on
+   * the previous one instead. Absent on a turn that went where it pointed.
    */
   held?: Tier;
   /**
-   * The model Jev's tier would have run on, when held. Usually implied by
-   * `held`; it differs when the session runs a model off the ladder
-   * (`claude-opus-5`) and Jev named the same tier (`claude-opus-5-5`): the
-   * same rung, a different cache.
+   * The model that tier would have run on. Usually implied by `held`; it
+   * differs when the session runs a model off the ladder (`claude-opus-5`)
+   * and the router named the same tier: the same rung, a different cache.
    */
   heldModel?: string;
-  /**
-   * The two prices a held downgrade was decided between, when it was the
-   * cost of the switch and not Jev's doubt that held it. Absent otherwise.
-   */
+  /** The two prices the hold was decided between, when it was the cost of the switch. */
   heldCost?: { stay: number; go: number; limit?: number };
+  /** The context the turn carries, when the tier named cannot take a prompt this long. */
+  heldWindow?: number;
   /**
    * The tier the turn had to leave because the context no longer fits it,
-   * when the move went only as far up as it had to (not to Jev's pick).
+   * when the move went only as far up as it had to (not to the router's pick).
    */
   outgrew?: Tier;
-  /** Jev's pick, when the turn moved up only part of the way to it. */
+  /** The router's pick, when the turn moved up only part of the way to it. */
   wanted?: Tier;
-  /**
-   * Why Jev gave no answer (a timeout, an error), when the turn stayed on the
-   * tier already running instead of dropping to the session model.
-   */
-  jevFailed?: string;
-  /**
-   * The context this turn carries, when that is what held it: the tier Jev
-   * named cannot take a prompt this long at all. Absent otherwise.
-   */
-  heldWindow?: number;
-  /** The confidence the switch needed, when Jev's doubt is what held it. */
-  heldBar?: number;
-  /**
-   * The effort Jev named, when a turn staying on Sonnet kept the previous
-   * turn's effort instead (see `holdsSonnetEffort`). Absent otherwise.
-   */
-  heldEffort?: Effort;
-  /**
-   * The tier was named in the prompt itself ("use opus"), so Jev's tier
-   * answer was set aside and stickiness did not get a vote. Jev is not asked
-   * at all, so it runs at medium effort. Shown on the route line, since a forced turn at 43%
-   * would otherwise read as a low-confidence pick.
-   */
+  /** The tier was named in the prompt itself ("use opus"), so the router was not asked. */
   forced?: true;
-  /**
-   * The effort Jev named, when the tier's ceiling capped this turn. Absent
-   * when no cap applied.
-   */
+  /** The effort asked for, when the tier's ceiling capped this turn. */
   cappedEffort?: Effort;
   /**
-   * Jev's probability for each offered tier, when the answer carried them.
-   * They sum to one; `confidence` is derived from them when the provider
-   * sends none (the Vercel gateway does not).
-   */
-  probabilities?: Partial<Record<Tier, number>>;
-  /**
-   * The effort Jev asked for, when `effort` is instead what the engine runs
-   * on a conversation's first turn (see `FIRST_TURN_EFFORT`). Absent when
-   * the two agree.
+   * The effort asked for, when `effort` is instead what the engine runs on a
+   * conversation's first turn (see `FIRST_TURN_EFFORT`).
    */
   askedEffort?: Effort;
 };
 
+/** Light to heavy: the router's levels 0 to 3. */
 export const TIERS: readonly Tier[] = ["haiku", "sonnet", "opus", "fable"];
 
 export const EFFORTS: readonly Effort[] = [
@@ -122,85 +90,6 @@ export const MODEL_OF: Record<Tier, string> = {
   fable: "claude-fable-5-2",
 };
 
-const BUILTIN_MODEL_OF: Record<Tier, string> = { ...MODEL_OF };
-
-/**
- * Points tiers at other models (a newer one the model list found and the
- * catalog prices), or back at the built-in ones with null. Changes the
- * record in place: it is read everywhere as `MODEL_OF[tier]`.
- */
-export function setLadderModels(models: Partial<Record<Tier, string>> | null): void {
-  for (const tier of TIERS) MODEL_OF[tier] = models?.[tier] ?? BUILTIN_MODEL_OF[tier];
-}
-
-/** `claude-opus-5-6` as [5, 6], with or without a date; null for any other shape. */
-function versionOf(id: string): readonly [number, number] | null {
-  const m = /^claude-[a-z]+-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?$/i.exec(id);
-  return m === null ? null : [Number(m[1]), Number(m[2] ?? 0)];
-}
-
-/**
- * The catalog's model per tier, less any that is an older version than the
- * built-in one. A catalog is saved for hours, so just after an update it can
- * predate the plugin: it may move a tier forward, never back. An id whose
- * version cannot be read is left to the catalog.
- */
-export function withoutOlderModels(models: Partial<Record<Tier, string>>): Partial<Record<Tier, string>> {
-  const out: Partial<Record<Tier, string>> = {};
-  for (const tier of TIERS) {
-    const id = models[tier];
-    if (id === undefined) continue;
-    const theirs = versionOf(id);
-    const ours = versionOf(BUILTIN_MODEL_OF[tier]);
-    if (theirs !== null && ours !== null && (theirs[0] - ours[0] || theirs[1] - ours[1]) < 0) continue;
-    out[tier] = id;
-  }
-  return out;
-}
-
-/**
- * What Jev is told each tier is for. This is the policy: edit these lines to
- * change how the router behaves, and nothing else.
- */
-export const TIER_CRITERIA: Record<Tier, string> = {
-  haiku:
-    "Trivial. A lookup, a rename, a yes or no question, reading one short file, " +
-    "restating something already on screen.",
-  sonnet:
-    "Straightforward and minor. A small edit whose shape is already obvious from " +
-    "the request, with no real decision to make.",
-  opus:
-    "Plain implementation carrying some complexity. Writing or changing real code, " +
-    "possibly across a few files, where the approach is known but the work is not " +
-    "mechanical.",
-  fable:
-    "High complexity needing higher-order reasoning. Planning, brainstorming, " +
-    "architecture, systematic debugging, weighing trade-offs, research. Anything " +
-    "where working out the approach is itself the hard part.",
-};
-
-/**
- * Ordered low to high; the index Jev scores is the effort level. Written as
- * situations rather than degrees, which is what TypeSafe's guidance for a
- * score question asks for ("with numbers only, the model has nothing to
- * match against and splits the probability"). Five levels, one per effort
- * the engine accepts.
- */
-export const EFFORT_CRITERIA: readonly string[] = [
-  "The answer is already known or on screen: a lookup, a rename, a yes or " +
-    "no, restating something.",
-  "One or two obvious steps: a small edit whose shape the request already " +
-    "gives, a short explanation.",
-  "Several steps that have to fit together, or a choice worth weighing: " +
-    "real code across a file or two, a bug with a likely cause.",
-  "Many interacting parts, or a subtle failure to chase down: a change " +
-    "across several files, a bug with no obvious cause, a design with " +
-    "trade-offs.",
-  "Open-ended or ambiguous, or the cost of being wrong is high: " +
-    "architecture, a systematic debugging campaign, a migration plan, " +
-    "anything where the approach itself is the hard part.",
-];
-
 /** Tiers dropped from the question entirely, lowercase, from the env var. */
 export function excludedTiers(raw: string | undefined): Set<Tier> {
   // Commas, semicolons or spaces between the names.
@@ -213,431 +102,96 @@ export function excludedTiers(raw: string | undefined): Set<Tier> {
   );
 }
 
-/**
- * What each plan leaves out when the catalog has no word on it. Pro leaves
- * out Fable: that is the user's assumption, not something read from Anthropic,
- * and `catalog.json` is where it is corrected for every install.
- */
-export const PLAN_EXCLUDES: Record<string, readonly Tier[]> = {
-  pro: ["fable"],
-  max: [],
-  api: [],
-};
+export type Plan = "pro" | "max" | "api";
 
 /**
- * What a plan means for the tiers it leaves out, from Anthropic's support
- * article "Claude Fable models on your plan" (support.claude.com, article
- * 15424964, read 2026-10-21). Shown in `/jev`; `catalog.json` can replace it.
+ * The tiers a plan does not cover. Fable is not in Pro's usage limits: it runs
+ * on paid usage credits from the first token (support.claude.com, article
+ * 15424964), so on Pro nothing here ever chooses it.
  */
-export const PLAN_NOTES: Record<string, string> = {
-  pro: "Fable is not in Pro's usage limits: it runs on pay-as-you-go usage credits from the first token",
-  max: "Fable is part of Max, within a share of the weekly limit; past it, usage credits",
-  api: "billed at API rates",
-};
+export const PLAN_EXCLUDES: Record<Plan, readonly Tier[]> = { pro: ["fable"], max: [], api: [] };
 
-/**
- * A stretch of time in which a plan covers tiers it otherwise leaves out: a
- * launch offer. `from` and `until` are epoch milliseconds; the offer holds
- * from `from` (or always, without one) up to, not including, `until`.
- */
-export type PlanOffer = {
-  lines: readonly string[];
-  from?: number;
-  until: number;
-  note?: string;
-};
-
-/**
- * Offers each plan has when the catalog has no word on them. Pro: Anthropic's
- * Fable 5.2 launch offer (support.claude.com, article 17506494, "Claude Fable
- * 5.2 launch offers", read 2026-11-10) puts every Fable model in Pro's usage
- * limits from 2026-11-09 10:00 PT through 2026-11-16 23:59 PT, up to half the
- * weekly limit. PST is UTC−8, so it ends at 2026-11-17 08:00 UTC.
- */
-export const PLAN_OFFERS: Record<string, readonly PlanOffer[]> = {
-  pro: [
-    {
-      lines: ["fable"],
-      from: Date.UTC(2026, 10, 9, 18, 0),
-      until: Date.UTC(2026, 10, 17, 8, 0),
-      note:
-        "Fable 5.2 launch offer: Fable is in Pro's usage limits (up to half the weekly limit) " +
-        "until 16 Nov 23:59 PT; after that, usage credits again",
-    },
-  ],
-};
-
-/** The offers that hold at `now`, in the order given. */
-export function activeOffers(offers: readonly PlanOffer[] | undefined, now: number): PlanOffer[] {
-  return (offers ?? []).filter((o) => (o.from === undefined || now >= o.from) && now < o.until);
-}
-
-/**
- * When the plan's exclusions next change: the earliest end of an offer that
- * holds now, or the start of one still to come. Null when nothing changes.
- */
-export function nextOfferChange(offers: readonly PlanOffer[] | undefined, now: number): number | null {
-  let next: number | null = null;
-  for (const o of offers ?? []) {
-    const at = o.from !== undefined && now < o.from ? o.from : now < o.until ? o.until : null;
-    if (at !== null && (next === null || at < next)) next = at;
-  }
-  return next;
-}
-
-/** `JEV_ROUTER_PLAN`, lowercased, or null when unset or blank. */
-export function planOf(raw: string | undefined): string | null {
+/** `JEV_ROUTER_PLAN`. Anything but `max` or `api`, or nothing at all, is Pro: the plan on which a guess costs nothing. */
+export function planOf(raw: string | undefined): Plan {
   const plan = (raw ?? "").trim().toLowerCase();
-  return plan === "" ? null : plan;
+  return plan === "max" || plan === "api" ? plan : "pro";
 }
 
 /**
- * The tiers a plan does not cover. The catalog's lines for the plan when it
- * has the plan, else the built-in table; a plan neither knows leaves nothing
- * out. Lines that are not a tier on the ladder (`mythos`) are no tier here.
- *
- * An offer that holds at `now` puts its lines back: the catalog's offers for
- * the plan when it gives them, else the built-in ones.
+ * The tiers that can be chosen, in ladder order: what the plan covers, less
+ * the ones turned off. Turning off every one of them turns off none, since a
+ * turn has to run somewhere; the plan's own exclusions always stand.
  */
-export function planExclusions(
-  plan: string | null,
-  catalogLines?: readonly string[],
-  catalogOffers?: readonly PlanOffer[],
-  now: number = Date.now(),
-): Tier[] {
-  if (plan === null) return [];
-  const lines = catalogLines ?? PLAN_EXCLUDES[plan] ?? [];
-  const freed = new Set(activeOffers(catalogOffers ?? PLAN_OFFERS[plan], now).flatMap((o) => o.lines));
-  return TIERS.filter((t) => lines.includes(t) && !freed.has(t));
-}
-
-/** The note of the first offer that holds at `now` for the plan, or null. */
-export function planOfferNote(
-  plan: string | null,
-  catalogOffers?: readonly PlanOffer[],
-  now: number = Date.now(),
-): string | null {
-  if (plan === null) return null;
-  return activeOffers(catalogOffers ?? PLAN_OFFERS[plan], now).find((o) => o.note !== undefined)?.note ?? null;
-}
-
-/** The tiers offered to Jev, in ladder order, never empty. */
-export function offeredTiers(excluded: Set<Tier>): Tier[] {
-  const kept = TIERS.filter((t) => !excluded.has(t));
-  return kept.length > 0 ? [...kept] : [...TIERS];
+export function offeredTiers(off: Iterable<Tier>, plan: Plan): Tier[] {
+  const covered = TIERS.filter((t) => !PLAN_EXCLUDES[plan].includes(t));
+  const dropped = new Set(off);
+  const kept = covered.filter((t) => !dropped.has(t));
+  return kept.length > 0 ? kept : covered;
 }
 
 /**
- * `offered` paired with the `excluded` list that actually matches it. Naming
- * every tier excluded (a misconfigured `JEV_ROUTER_EXCLUDE`, or a matching
- * combination of `/jev tiers off` calls before the last-tier guard existed)
- * makes `offeredTiers` fall back to the full ladder rather than nothing —
- * every caller that stores or displays `excluded` alongside `offered` needs
- * the two to agree, or `/jev` can end up saying a tier is both offered and
- * excluded.
+ * The router's answer as a decision. With no decision model answering it, the
+ * effort is the one the conversation runs at.
  */
-export function tierFilter(excluded: Iterable<Tier>): {
-  offered: Tier[];
-  excluded: Tier[];
-} {
-  const set = excluded instanceof Set ? excluded : new Set(excluded);
-  const offered = offeredTiers(set);
-  return { offered, excluded: offered.length === TIERS.length ? [] : [...set] };
-}
-
-type ChoiceAnswer = {
-  type: "choice";
-  choice?: unknown;
-  confidence?: unknown;
-  probabilities?: unknown;
-};
-type ScoreAnswer = { type: "score"; score?: unknown; confidence?: unknown; probabilities?: unknown };
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null;
-}
-
-/** Jev's score across EFFORT_CRITERIA to the nearest effort level. */
-export function effortOf(score: unknown): Effort {
-  if (typeof score !== "number" || !Number.isFinite(score)) return "medium";
-  const i = Math.min(Math.max(Math.round(score), 0), EFFORTS.length - 1);
-  return EFFORTS[i] ?? "medium";
-}
-
-/**
- * Turns the `answers` object of a Jev response into a decision.
- *
- * Returns null whenever the answer is missing, malformed, or names a tier
- * that was not offered: the caller then leaves the turn alone.
- */
-export function decisionOf(
-  answers: unknown,
-  offered: readonly Tier[] = TIERS,
-  /**
-   * Which confidence the answer is read for (see `confidenceSourceOf`): `jev`
-   * reads `confidence`; `probabilities` reads neither (another model's number
-   * has no known meaning) and derives both confidences from the probabilities.
-   */
-  source: "jev" | "probabilities" = "jev",
-  /** Who answered, when it is not Jev, for the route line. */
-  decider?: string,
-): Decision | null {
-  if (!isRecord(answers)) return null;
-
-  const tier = answers.tier as ChoiceAnswer | undefined;
-  if (!isRecord(tier) || tier.type !== "choice") return null;
-
-  const choice = tier.choice;
-  if (typeof choice !== "string") return null;
-  if (!offered.includes(choice as Tier)) return null;
-
-  const effort = answers.effort as ScoreAnswer | undefined;
-  // Clamped to 0..1: a Decision's confidence is trusted as a probability
-  // everywhere it is read, and `persist.ts`'s unpack validation now rejects
-  // one that is not — a provider that ever sends something outside that
-  // range (measured possible, not measured live) would otherwise route on
-  // it live and then have the whole Decision silently dropped on restore.
-  // The answer's own number, in the sense `source` names, or undefined.
-  const readConfidence = (answer: object): number | undefined => {
-    if (source === "probabilities") return undefined;
-    const v = (answer as Record<string, unknown>).confidence;
-    return typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : undefined;
-  };
-
-  const probabilities = probabilitiesOf(tier.probabilities, offered);
-  const confidence = readConfidence(tier) ?? confidenceFrom(probabilities, offered.length, choice as Tier);
-
+export function decisionOf(answer: Answer, running: Decision | null = null): Decision {
   return {
-    tier: choice as Tier,
-    model: MODEL_OF[choice as Tier],
-    effort: effortOf(isRecord(effort) ? effort.score : undefined),
-    confidence,
-    effortConfidence: isRecord(effort)
-      ? (readConfidence(effort) ?? (source === "probabilities" ? spreadConfidence(effort.probabilities) : 0))
-      : 0,
-    ...(probabilities !== undefined ? { probabilities } : {}),
+    tier: answer.tier,
+    model: MODEL_OF[answer.tier],
+    effort: answer.effort ?? running?.effort ?? "medium",
+    ...(answer.score !== null ? { score: answer.score } : {}),
+    ...(answer.domain !== null ? { domain: answer.domain } : {}),
+    ...(answer.decider !== null ? { decider: answer.decider } : {}),
+    ...(answer.held !== null ? { stayed: answer.held } : {}),
+    ...(answer.failed !== null ? { failed: answer.failed } : {}),
+  };
+}
+
+/** What a turn keeps of the router's answer when it runs on another tier than the one named. */
+function answered(d: Decision): Partial<Decision> {
+  const { score, domain, decider, failed, forced } = d;
+  return {
+    ...(score !== undefined ? { score } : {}),
+    ...(domain !== undefined ? { domain } : {}),
     ...(decider !== undefined ? { decider } : {}),
+    ...(failed !== undefined ? { failed } : {}),
+    ...(forced !== undefined ? { forced } : {}),
   };
 }
 
 /**
- * The confidence of a score answer from its probabilities, which may come as
- * an object or an array over the levels: the same measure as `confidenceFrom`,
- * `(n·p_max − 1) / (n − 1)`. 0 when there are none to read.
+ * Holds a switch on the tier the last turn used when the move costs more than
+ * it is worth (`verdict`, computed by the caller from the context size: for a
+ * downgrade, whether it saves anything; for an upgrade, whether it costs more
+ * than the limit over staying; null when price checks are off or nothing is
+ * known). Only the model is held: the effort asked for is sent per request and
+ * costs no cache. A tier that is not offered is never held to.
  */
-function spreadConfidence(raw: unknown): number {
-  const values = (Array.isArray(raw) ? raw : isRecord(raw) ? Object.values(raw) : []).filter(
-    (v): v is number => typeof v === "number" && Number.isFinite(v),
-  );
-  if (values.length < 2) return 0;
-  const n = values.length;
-  return Math.min(1, Math.max(0, (n * Math.max(...values) - 1) / (n - 1)));
-}
-
-/** The per-tier probabilities from a choice answer, offered tiers only. */
-function probabilitiesOf(
-  raw: unknown,
-  offered: readonly Tier[],
-): Partial<Record<Tier, number>> | undefined {
-  if (!isRecord(raw)) return undefined;
-  const out: Partial<Record<Tier, number>> = {};
-  let any = false;
-  for (const tier of offered) {
-    const p = raw[tier];
-    if (typeof p === "number" && Number.isFinite(p)) {
-      out[tier] = Math.min(1, Math.max(0, p));
-      any = true;
-    }
-  }
-  return any ? out : undefined;
-}
-
-/**
- * TypeSafe's confidence, from the probabilities, for a provider that sends
- * none. Their documented measure is how far the mass sits on one option:
- * all of it gives 1, an even spread gives 0, and their worked example
- * (0.85 / 0.15 / 0 → 0.78) is `(n·p_max − 1) / (n − 1)` for n options. Same
- * scale as the confidence the direct API sends, so the sticky bar means the
- * same thing on either provider.
- *
- * With `chosen`, the mass is the chosen tier's own, not the largest: an
- * answer whose choice and probabilities disagree (haiku chosen at 0.05,
- * fable at 0.95) is not sure of haiku, and must not clear a bar as if it were.
- */
-export function confidenceFrom(
-  probabilities: Partial<Record<Tier, number>> | undefined,
-  options: number,
-  chosen?: Tier,
-): number {
-  if (probabilities === undefined) return 0;
-  const values = Object.values(probabilities).filter(
-    (v): v is number => typeof v === "number",
-  );
-  if (values.length === 0) return 0;
-  const p = chosen === undefined ? Math.max(...values) : (probabilities[chosen] ?? 0);
-  const clamp = (n: number) => Math.min(1, Math.max(0, n));
-  if (options <= 1) return clamp(p);
-  return clamp((options * p - 1) / (options - 1));
-}
-
-/**
- * The confidence a switch must clear before the model moves, when stickiness
- * is on. Jev's confidence is its top probability, normalised so an even
- * spread reads 0: with four tiers, 0.75 means the named tier holds about 81%
- * of the mass. 0.75 is a starting point, not a measured optimum; retune with
- * `/jev sticky` or `npm run try-prompts`.
- *
- * The bar is one of two things a shaky switch has to clear. The other is the
- * price: a downgrade whose cold cache write costs more than the turn would
- * cost on the tier already warm is held whatever Jev's confidence
- * (`switchVerdict` in pricing.ts, with the context size from the engine).
- */
-export const DEFAULT_STICKY_CONFIDENCE = 0.75;
-
-/**
- * Whether stickiness is on. **On by default** (unset/empty). Opt out with
- * `0`/`false`/`off`/`no`/`none`; opt in explicitly with `1`/`true`/`yes`/`on`.
- */
-export function stickyOf(raw: string | undefined): boolean {
-  // Unset, explicit on, or anything else → on (session default).
-  return !flagOff(raw);
-}
-
-/**
- * The bar from the environment, or the default when it is unusable.
- *
- * A value above 1 is read as a percentage, since `JEV_ROUTER_STICKY_CONFIDENCE=80`
- * is the likelier intent than a bar no turn can ever clear. 0 and 1 are both
- * refused: one would hold every switch forever, the other would hold none,
- * and each is better said by leaving the flag off.
- */
-export function thresholdOf(raw: string | undefined): number {
-  return confidenceShareOf(raw) ?? DEFAULT_STICKY_CONFIDENCE;
-}
-
-/**
- * Confidence bars by decision model, for the ones whose confidence does not
- * mean what Jev's does. A key is a full model id (`microsoft/microsoft-decision-1`),
- * the part after its `/` (`microsoft-decision-1`), or a route name (`router`), lowercase;
- * a value is a bar as `confidenceShareOf` reads it.
- */
-export type Bars = Readonly<Record<string, number>>;
-
-const BAR_KEY = /^[\w.:@/-]{1,100}$/;
-
-/** `JEV_ROUTER_DECIDER_BARS`: `microsoft-decision-1=0.85,router=60%`. A pair that does not parse is left out. */
-export function barsOf(raw: string | undefined): Bars {
-  const out: Record<string, number> = Object.create(null);
-  for (const pair of (raw ?? "").split(/[,;\s]+/)) {
-    const at = pair.indexOf("=");
-    if (at <= 0) continue;
-    const key = pair.slice(0, at).trim().toLowerCase();
-    const bar = confidenceShareOf(pair.slice(at + 1));
-    if (BAR_KEY.test(key) && bar !== null) out[key] = bar;
-  }
-  return out;
-}
-
-/** The bar for the decider that answered, or undefined when none is set for it. */
-export function barFor(bars: Bars, via: string | undefined, model: string | undefined): number | undefined {
-  const id = (model ?? "").toLowerCase();
-  for (const key of [id, id.slice(id.lastIndexOf("/") + 1), (via ?? "").toLowerCase()])
-    // Own keys only: `constructor` or `__proto__` as a model id must not find something inherited.
-    if (key !== "" && Object.hasOwn(bars, key) && typeof bars[key] === "number") return bars[key];
-  return undefined;
-}
-
-/**
- * A confidence bar as a share strictly between 0 and 1, or null. `0.6`,
- * `60` and `60%` are the same bar; anything written with `%` is a
- * percentage, so `0.5%` is half a percent, not half. Without `%`, a number
- * past 1 is a percentage, but one between 1 and 10 must be whole: `1.5` is
- * refused rather than read as 1.5%, a bar so low it is as good as none.
- * Plain decimals only (`Number` alone reads `0x40` as 64).
- */
-export function confidenceShareOf(raw: string | undefined): number | null {
-  const trimmed = (raw ?? "").trim();
-  const percent = trimmed.endsWith("%");
-  const v = percent ? trimmed.slice(0, -1).trim() : trimmed;
-  if (!PLAIN_DECIMAL.test(v)) return null;
-  const n = Number(v);
-  // `1.5` could be 1.5% or a slip for 0.15; `60.5` can only be a percentage.
-  if (!percent && n > 1 && n < 10 && !Number.isInteger(n)) return null;
-  const ratio = percent || n > 1 ? n / 100 : n;
-  return ratio > 0 && ratio < 1 ? ratio : null;
-}
-
-/**
- * Holds a switch on the tier the last turn used when Jev is not sure enough
- * of it, or when the move costs more than it is worth (`verdict`, computed
- * by the caller from the context size: for a downgrade, whether it saves
- * anything; for an upgrade, whether it costs more than the upgrade limit
- * over staying; null when price checks are off or nothing is known).
- *
- * Only the model is held here. The effort Jev asked for is applied either
- * way: on Opus and Haiku it is sent per request and costs no cache, so a
- * held turn still gets to think harder or less hard than the one before it.
- * Sonnet is the exception, and `holdsSonnetEffort` handles it separately.
- *
- * `previous` is the tier the last routed turn ran on, or null on the first
- * turn of a session, which has nothing to hold to.
- *
- * `offered` refuses to hold on a `previous` that has since been turned off
- * with `/jev tiers off` — but only when `previous` was itself a real routed
- * decision (`effortConfidence` set). A `previous` seeded only as a
- * placeholder from the session model (nothing ever routed there) is exempt:
- * an unrouted turn runs on that same placeholder anyway, so refusing to
- * weigh it against a switch's real cost does not stop the plugin from
- * "using" the tier — the tier is not being used *by a choice this plugin
- * made* either way — and it does force a switch whose cache-write cost can
- * run many times what staying would have, for no benefit.
- */
-export function stickyDecision(
+export function priceHold(
   fresh: Decision,
   previous: Decision | null,
-  threshold: number,
-  verdict: SwitchVerdict | null = null,
+  verdict: SwitchVerdict | null,
   offered: readonly Tier[] = TIERS,
 ): Decision {
   if (previous === null) return fresh;
-  // The model, not the tier: a session on `claude-opus-5` that Jev keeps on
-  // opus is still a switch, to `claude-opus-5-5` and a cold cache. The
-  // engine's `[1m]` suffix is not a different model, and the session's own
-  // spelling is what is sent back, so nothing changes under it.
-  // A provider's spelling (`…@date`, `us.anthropic.…`) is the same model too.
+  // The model, not the tier: a session on `claude-opus-5` that stays on opus
+  // is still a switch, to `claude-opus-5-6` and a cold cache. The engine's
+  // `[1m]` suffix or a provider's spelling is not a different model, and the
+  // session's own spelling is what is sent back, so nothing changes under it.
   if (sameModelAs(fresh.model, previous.model))
-    return fresh.model === previous.model
-      ? fresh
-      : { ...fresh, model: previous.model };
-  const shaky = fresh.confidence < threshold;
-  const unprofitable = verdict !== null && verdict.hold;
-  const droppedTier =
-    !offered.includes(previous.tier) && previous.effortConfidence !== undefined;
-  if ((!shaky && !unprofitable) || droppedTier) return fresh;
+    return fresh.model === previous.model ? fresh : { ...fresh, model: previous.model };
+  if (verdict === null || !verdict.hold || !offered.includes(previous.tier)) return fresh;
   return {
+    ...answered(fresh),
     tier: previous.tier,
     model: previous.model,
     effort: fresh.effort,
-    confidence: fresh.confidence,
-    // Sonnet effort gating reads this next; dropping it made every held
-    // Sonnet turn look like effort confidence 0 and always hold effort.
-    effortConfidence: fresh.effortConfidence,
-    ...(fresh.decider !== undefined ? { decider: fresh.decider } : {}),
-    ...(fresh.probabilities !== undefined
-      ? { probabilities: fresh.probabilities }
-      : {}),
     held: fresh.tier,
     heldModel: fresh.model,
-    ...(shaky && !unprofitable ? { heldBar: threshold } : {}),
-    ...(unprofitable
-      ? {
-          heldCost: {
-            stay: verdict.stay,
-            go: verdict.go,
-            ...(verdict.limit !== undefined ? { limit: verdict.limit } : {}),
-          },
-        }
-      : {}),
+    heldCost: {
+      stay: verdict.stay,
+      go: verdict.go,
+      ...(verdict.limit !== undefined ? { limit: verdict.limit } : {}),
+    },
   };
 }
 
@@ -665,19 +219,14 @@ export function withinWindow(
   )
     return null;
   return {
+    // A named tier that does not fit is still the person's pick.
+    ...answered(decision),
     tier: previous.tier,
     model: previous.model,
     effort: decision.effort,
-    confidence: decision.confidence,
-    effortConfidence: decision.effortConfidence,
-    ...(decision.probabilities !== undefined
-      ? { probabilities: decision.probabilities }
-      : {}),
     held: decision.tier,
     heldModel: decision.model,
     heldWindow: contextTokens,
-    // A named tier that does not fit is still the person's pick.
-    ...(decision.forced ? { forced: true as const } : {}),
   };
 }
 
@@ -699,11 +248,11 @@ export function sessionDecision(model: string): Decision | null {
   const plainAlias = TIER_ALIAS.exec(model);
   if (plainAlias) {
     const tier = plainAlias[1]!.toLowerCase() as Tier;
-    return { tier, model: MODEL_OF[tier], effort: "medium", confidence: 1 };
+    return { tier, model: MODEL_OF[tier], effort: "medium", session: true };
   }
   const tier = tierOfModel(model);
   if (tier === null) return null;
-  return { tier, model, effort: "medium", confidence: 1 };
+  return { tier, model, effort: "medium", session: true };
 }
 
 /**
@@ -721,9 +270,9 @@ export const AMBIGUOUS_ALIAS = /^(?:opusplan|default|best)(?:\[1m\])?$/i;
 
 /**
  * A turn the engine started, not the person: its "say what you are doing,
- * then continue" nudge when a turn has run long without a reply. Jev would
- * grade the nudge's text (opus at 46%, measured 2026-09-23) and move the
- * model under a task that is mid-flight; the turn continues instead.
+ * then continue" nudge when a turn has run long without a reply. Graded, its
+ * text would move the model under a task that is mid-flight; the turn
+ * continues instead.
  */
 const NUDGE = /^\s*The user hasn't heard from you in a while/i;
 
@@ -732,26 +281,9 @@ export function isEngineNudge(text: string): boolean {
 }
 
 /**
- * A bare go-ahead: the person is answering the previous turn, not starting a
- * task. Jev reads these as trivial with near-total confidence ("yes" 1.00,
- * "y" 0.98, "go ahead" 0.79, measured 2026-09-22), which is right about the
- * text and wrong about the work. Stickiness cannot catch this, since its bar
- * is a confidence and these clear any bar. The list is intentionally narrow
- * — bare `k`/`go`/`next`/`approved` used to false-positive on real tasks.
- * Trailing punctuation (`.`, `!`, `?`, `,`) is tolerated; anything longer is
- * a real prompt and goes to Jev.
- */
-const CONTINUATION =
-  /^(?:y|yes|yep|yeah|yup|ok|okay|sure|go ahead|go on|go for it|proceed|continue|carry on|do it|ok do it|let'?s do it|please do|yes please|sounds good|lgtm)[\s.!,?]*$/i;
-
-export function isContinuation(text: string): boolean {
-  return CONTINUATION.test(normalizeQuotes(text).trim());
-}
-
-/**
  * A prompt that opens with `NOJEV` (any case, also `no-jev`, optionally
  * `@`-prefixed or followed by `:`/`,`/`-`) is the person's word that this
- * turn is not the router's: Jev is not asked and the session's own model
+ * turn is not the router's: it is not asked and the session's own model
  * answers. Only the very start counts, so a prompt that merely mentions
  * the word ("why does NOJEV exist?") is routed as usual.
  */
@@ -766,18 +298,6 @@ export function skipsRouter(text: string): boolean {
  * On by default; `JEV_ROUTER_ALLOW_OVERRIDE=0` disables them.
  */
 export function overrideAllowedOf(raw: string | undefined): boolean {
-  return !flagOff(raw);
-}
-
-/**
- * Whether a task-notification turn continues the previous route instead of
- * asking Jev. On by default: the turn's text is the engine's XML about a
- * finished background task, not work to grade, and the reply it wakes is
- * the one already under way. Skipping Jev there saves a round trip on the
- * critical path of every task that finishes. `JEV_ROUTER_NOTIFY_CONTINUE=0`
- * asks Jev anyway.
- */
-export function notifyContinueOf(raw: string | undefined): boolean {
   return !flagOff(raw);
 }
 
@@ -937,7 +457,7 @@ export function parseOverride(
  * switch to haiku"), so this lists what a request opens with instead —
  * softeners, acknowledgements, scope ("for the migration", "this time"),
  * and the ways of asking — and anything else is talk about a tier. The cost
- * of a miss is a turn left to Jev; of a false match, a forced switch with no
+ * of a miss is a turn left to the router; of a false match, a forced switch with no
  * checks, which is the one to avoid.
  */
 const OPENER = new RegExp(
@@ -1078,86 +598,17 @@ function negatedAt(text: string, matches: readonly RegExpMatchArray[]): Set<numb
   return bound;
 }
 
-/**
- * A decision forced to a named tier. The router does not ask Jev for one
- * (`fresh` is null), so it runs at medium; given an answer, its effort would
- * be kept and its tier set aside.
- */
-export function forcedDecision(tier: Tier, fresh: Decision | null): Decision {
-  return {
-    tier,
-    model: MODEL_OF[tier],
-    effort: fresh?.effort ?? "medium",
-    confidence: fresh?.confidence ?? 0,
-    effortConfidence: fresh?.effortConfidence ?? 0,
-    forced: true,
-  };
-}
-
-/**
- * Whether a turn staying on Sonnet should keep the previous turn's effort.
- *
- * Measured 2026-09-22 on one session at ~58k context: an effort change on
- * Opus 5.5 and Haiku 4.5 costs nothing (the engine sends it per turn), but
- * on Sonnet 5 it rewrites everything after the system block, about half the
- * prefix, $0.12 at that size. So on a Sonnet whose effort change restarts the
- * cache an effort flip is a cache miss and gets the same treatment as a model
- * switch: it has to clear the bar. Sonnet 5.5 is not one (see
- * `effortKeepsCache`): its effort moves freely, and this holds nothing.
- *
- * The bar is read against Jev's confidence in the effort score, not the
- * tier, because the two are separate answers and the effort one is the
- * shakier (0.00 to 0.81 across ten prompts; lowest on the short follow-ups
- * where a flip is least worth $0.12). Symmetric on purpose: letting rises
- * through freely ratchets a Sonnet stretch up to xhigh and holds it there.
- *
- * With `ceiling`, an effort the ceiling no longer allows is not held: it
- * would be cut to the cap anyway, so the effort changes and the cache is
- * rewritten whatever the hold does, and Jev's own pick should run instead.
- */
-export function holdsSonnetEffort(
-  fresh: Decision,
-  previous: Decision | null,
-  threshold: number,
-  ceiling?: Ceiling,
-): boolean {
-  if (previous === null) return false;
-  if (fresh.tier !== "sonnet" || previous.tier !== "sonnet") return false;
-  if (fresh.effort === previous.effort) return false;
-  // Nothing to protect where an effort change keeps the cache.
-  if (effortKeepsCache(previous.model)) return false;
-  if (ceiling !== undefined && effortRank(previous.effort) > effortRank(ceiling.sonnet)) return false;
-  return (fresh.effortConfidence ?? 0) < threshold;
-}
-
-/**
- * The confidence a subagent's classification must reach before its model is
- * set, up or down. A subagent starts with an empty conversation, so there is
- * no cache to protect and stickiness does not apply; what the bar guards is
- * a guess. Calibrated 2026-09-22 on six subagent-style prompts: the
- * well-specified ones scored 0.72 to 0.98, the one vague audit 0.22, so 0.5
- * splits them. Below it the subagent runs on what it would have anyway.
- */
-export const SUBAGENT_CONFIDENCE = 0.5;
-
-/**
- * Jev's decision for a spawned subagent, or null to leave the spawn alone.
- * Nothing is held to: the parent's tier is only what "alone" resolves to.
- */
-export function subagentDecision(
-  fresh: Decision | null,
-  threshold: number = SUBAGENT_CONFIDENCE,
-): Decision | null {
-  if (fresh === null) return null;
-  return fresh.confidence >= threshold ? fresh : null;
+/** A decision forced to the tier a prompt names. The router is not asked, so it runs at medium. */
+export function forcedDecision(tier: Tier): Decision {
+  return { tier, model: MODEL_OF[tier], effort: "medium", forced: true };
 }
 
 /**
  * The most effort each tier may be asked for, xhigh on every tier by
  * default — matching the engine's own default — and adjustable per session
  * with `JEV_ROUTER_CEILING` or `/jev ceiling`. One effort per tier is the
- * whole policy: what Jev asks for above it is capped to it, and
- * `cappedEffort` keeps what Jev wanted so the route line can say so.
+ * whole policy: what the router asks for above it is capped to it, and
+ * `cappedEffort` keeps what it wanted so the route line can say so.
  */
 export type Ceiling = Record<Tier, Effort>;
 
@@ -1220,35 +671,11 @@ export function withCeiling(
   return next;
 }
 
-let effortSupport: Partial<Record<Tier, readonly Effort[]>> = {};
-
-/** The efforts each tier's model accepts, from the model list; null forgets them. */
-export function setEffortSupport(support: Partial<Record<Tier, readonly Effort[]>> | null): void {
-  effortSupport = support ?? {};
-}
-
-/**
- * `effort`, or the nearest level the tier's model accepts: the highest below
- * it, else the lowest above. A tier the list said nothing about takes any.
- */
-export function supportedEffort(tier: Tier, effort: Effort): Effort {
-  const levels = effortSupport[tier];
-  if (levels === undefined || levels.length === 0 || levels.includes(effort)) return effort;
-  const rank = effortRank(effort);
-  const below = [...levels].filter((l) => effortRank(l) < rank).sort((a, b) => effortRank(b) - effortRank(a))[0];
-  return below ?? [...levels].sort((a, b) => effortRank(a) - effortRank(b))[0] ?? effort;
-}
-
-/**
- * Caps a decision's effort at its tier's ceiling, keeping what Jev named, and
- * moves it to a level the tier's model accepts.
- */
+/** Caps a decision's effort at its tier's ceiling, keeping what was asked for. */
 export function capTo(decision: Decision, ceiling: Ceiling): Decision {
   const cap = ceiling[decision.tier];
-  const capped = effortRank(decision.effort) <= effortRank(cap) ? decision.effort : cap;
-  const effort = supportedEffort(decision.tier, capped);
-  if (effort === decision.effort) return decision;
-  return { ...decision, effort, cappedEffort: decision.effort };
+  if (effortRank(decision.effort) <= effortRank(cap)) return decision;
+  return { ...decision, effort: cap, cappedEffort: decision.effort };
 }
 
 /**
@@ -1260,7 +687,7 @@ export function capTo(decision: Decision, ceiling: Ceiling): Decision {
  * through on every turn, and Opus 5.5 honours all five. The router sends
  * what will run, so the route line does not claim an effort the engine did
  * not use. The cost is the same either way. Remove an entry once the engine
- * honours it, and the request goes back to what Jev asked for.
+ * honours it, and the request goes back to what was asked for.
  */
 export const FIRST_TURN_EFFORT: Partial<
   Record<Tier, Partial<Record<Effort, Effort>>>
@@ -1270,8 +697,8 @@ export const FIRST_TURN_EFFORT: Partial<
 
 /**
  * The decision as the engine will run it on a conversation's first turn,
- * with what Jev asked kept in `askedEffort` so the next turn, where the
- * engine honours it, starts from Jev's word and not the quirk.
+ * with what was asked kept in `askedEffort` so the next turn, where the
+ * engine honours it, starts from that and not the quirk.
  */
 export function firstTurnEffort(decision: Decision): Decision {
   const ran = FIRST_TURN_EFFORT[decision.tier]?.[decision.effort];
@@ -1279,7 +706,7 @@ export function firstTurnEffort(decision: Decision): Decision {
   return { ...decision, effort: ran, askedEffort: decision.effort };
 }
 
-/** The decision as Jev asked for it, for the turns that hold to or continue it. */
+/** The decision as it was asked for, for the turns that hold to or continue it. */
 export function asAsked(decision: Decision): Decision {
   if (decision.askedEffort === undefined) return decision;
   const { askedEffort, ...rest } = decision;
@@ -1287,23 +714,9 @@ export function asAsked(decision: Decision): Decision {
 }
 
 /**
- * The context size from which an upgrade has to be surer than the bar.
- *
- * An upgrade writes the whole context to the dearer tier's cache: at 250k,
- * five dollars for fable. Over a week of transcripts (2026-09-23), 54 of 72
- * routed upgrades ran under 75% confidence and 7 more under 90%, every one
- * of those past 100k context, while the prompts that are plainly planning
- * work measure 0.97 to 1.00. So past this size an upgrade needs
- * `UPGRADE_CONFIDENCE`, or the bar if that is higher. A tier the prompt
- * names is not an upgrade in this sense and is never held.
- */
-export const UPGRADE_CONTEXT_TOKENS = 100_000;
-export const UPGRADE_CONFIDENCE = 0.9;
-
-/**
  * The most an upgrade may cost this turn over staying, in dollars. Writing a
- * large context to a dearer tier's cache is the one cost a confident Jev
- * does not see: opus to fable at 250k is about $5 before any output. At $1
+ * large context to a dearer tier's cache is the one cost the router does
+ * not see: opus to fable at 250k is about $5 before any output. At $1
  * and a typical turn, an upgrade goes through up to about 48k of context
  * from opus to fable, 126k from sonnet to opus, 254k from haiku to sonnet.
  */
@@ -1311,8 +724,7 @@ export const UPGRADE_MAX_USD = 1;
 
 /**
  * `JEV_ROUTER_UPGRADE_MAX`: dollars an upgrade may cost over staying, or
- * `off` for no limit (the confidence bar still applies). Anything else is
- * the default.
+ * `off` for no limit. Anything else is the default.
  */
 export function upgradeMaxOf(raw: string | undefined): number | null {
   const v = (raw ?? "").trim().toLowerCase().replace(/^\$/, "");
@@ -1324,16 +736,8 @@ export function upgradeMaxOf(raw: string | undefined): number | null {
 
 /**
  * `JEV_ROUTER_PRICE_CHECK`: the downgrade and upgrade price checks, on
- * unless `0`, `false`, `no`, `off` or `none`. Separate from sticky, which is the
- * confidence bar alone.
+ * unless `0`, `false`, `no`, `off` or `none`.
  */
 export function priceCheckOf(raw: string | undefined): boolean {
   return !flagOff(raw);
-}
-
-/** The bar an upgrade must clear, given the context it would write. */
-export function upgradeBar(bar: number, contextTokens: number): number {
-  return contextTokens >= UPGRADE_CONTEXT_TOKENS
-    ? Math.max(bar, UPGRADE_CONFIDENCE)
-    : bar;
 }

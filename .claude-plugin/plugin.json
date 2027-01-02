@@ -1,6 +1,6 @@
 {
   "name": "jev-claude-router",
-  "description": "Routes each Claude Code turn to the model and effort TypeSafe's Jev picks, weighed against what a switch costs, and compacts with Jev instead of a lossy summary.",
+  "description": "Routes each Claude Code turn to the model and effort your own router picks, weighed against what a switch costs. Never Fable on Pro.",
   "author": {
     "name": "Daltonganger (fork of Andrew Parrish)"
   },

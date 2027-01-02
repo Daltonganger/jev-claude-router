@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { ladderPrice, priceOfModel, sameModelAs, setOverlay, setSyncedWindows, windowOf, WINDOW_TOKENS } from "../hooks/pricing.ts";
-import { MODEL_OF, setEffortSupport, setLadderModels } from "../hooks/policy.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
-import { CATALOG_WAIT_MS, register } from "../hooks/register.ts";
 import { RENDER_FALLBACK_MS, ROUTER_CONTEXT_NAME } from "../hooks/display.ts";
-import { ledgerKey } from "../hooks/ledger.ts";
+import { MODEL_OF, TIERS, type Tier } from "../hooks/policy.ts";
+import { priceOfModel, sameModelAs, WINDOW_TOKENS } from "../hooks/pricing.ts";
+import { register } from "../hooks/register.ts";
 
 // These suites exercise the window guard (a turn too long for a tier is moved
 // up, or held where it is), which needs a tier with a smaller window than the
@@ -15,13 +14,15 @@ import { ledgerKey } from "../hooks/ledger.ts";
 // no other suite.
 WINDOW_TOKENS.haiku = 200_000;
 
+/** What the plugin sends the router. */
+type Question = { text: string; levels: number[]; previous?: number; previous_effort?: string; client: string };
 
 /**
  * Drives the real `register` with a fake engine: captures the hooks it
  * registers, then runs turn.start and turn.step the way the engine would.
  */
 function load(
-  env: Record<string, string | undefined> = { AI_GATEWAY_API_KEY: "gw-key" },
+  env: Record<string, string | undefined> = {},
   /** A store and session id shared with another load: a reload of the module. */
   shared: { store: Map<string, unknown>; id: string } = { store: new Map(), id: "sess-1" },
 ) {
@@ -34,29 +35,13 @@ function load(
   };
   register(on as never);
 
-  let tier = "opus";
-  let confidence = 0.91;
-  let score = 2;
-  let scoreConfidence = 0.9;
-  let ok = true;
-  let fetches = 0;
-  let lastState: string | undefined;
+  /** What the router answers, and every question it got. */
+  let answer: Record<string, unknown> = { level: 2, effort: "high" };
+  let failing = false;
+  const asked: { url: string; authorization: string | undefined; body: Question }[] = [];
   let contextTokens: number | null = 1_000;
   let agentStatus = "completed";
   let sessionModel = "claude-opus-5-6";
-  /** What the catalog URL answers: a body, "down" for an error, "hang" for no answer. */
-  let catalogReply: unknown = "down";
-  let catalogFetches = 0;
-  /** What the model list URL answers: a body, or "down" for an error. */
-  let modelsReply: unknown = "down";
-  let modelsFetches = 0;
-  let modelsKeySent: string | undefined;
-  /** Every routing request: where it went, and the authorization it carried. */
-  const asked: { url: string; authorization: string | undefined }[] = [];
-  /** Each question's body as sent, for what it asked (wording, model). */
-  const bodies: Record<string, unknown>[] = [];
-  /** Hosts whose routing requests fail with an HTTP error. */
-  const failingHosts = new Set<string>();
   /** `$.clock.every` timers, run by `tick()`. */
   const timers: { ms: number; fn: () => void; live: boolean }[] = [];
   /** Pending `RENDER_FALLBACK_MS` sleeps, resolved by `fireRenderFallback()`. */
@@ -65,23 +50,21 @@ function load(
   let surfacesList: string[] = ["test"];
   let invalidations = 0;
 
-  // Most register tests assume sticky off and inline display; production
-  // defaults sticky on and display auto. Pass `undefined` to exercise defaults.
+  // Most register tests assume inline display and every tier; production
+  // defaults to auto and pro. Pass `undefined` to exercise the defaults.
   const merged: Record<string, string | undefined> = {
-    JEV_ROUTER_STICKY: "0",
-    // The catalog would use the fake fetch below, which answers Jev.
-    JEV_ROUTER_CATALOG: "0",
+    ROUTER_BASE_URL: "https://router.example",
+    ROUTER_API_KEY: "test-key",
+    JEV_ROUTER_PLAN: "max",
     JEV_ROUTER_DISPLAY: "inline",
     ...env,
   };
 
   const $ = {
     env: { get: async (k: string) => merged[k] },
-    // Time passes only for the catalog wait (when hanging) or explicit fallback firing.
+    // Time passes only for an explicitly fired fallback: a router call never times out here.
     clock: {
       sleep: (ms?: number, options?: { signal?: AbortSignal }) => {
-        if (ms === CATALOG_WAIT_MS && (catalogReply === "hang" || catalogReply instanceof Promise))
-          return Promise.resolve();
         if (ms === RENDER_FALLBACK_MS) {
           return new Promise<void>((resolve, reject) => {
             const entry = { resolve, aborted: false };
@@ -107,57 +90,19 @@ function load(
     },
     http: {
       fetch: async (url: string, init?: { body?: string; headers?: Record<string, string> }) => {
-        if (url.startsWith("https://api.anthropic.com/v1/models")) {
-          modelsFetches++;
-          modelsKeySent = init?.headers?.["x-api-key"];
-          return {
-            ok: modelsReply !== "down",
-            status: modelsReply === "down" ? 401 : 200,
-            headers: {},
-            text: JSON.stringify(modelsReply),
-          };
-        }
-        if (url.includes("raw.githubusercontent.com")) {
-          catalogFetches++;
-          if (catalogReply === "hang") return new Promise<never>(() => {});
-          const reply = await catalogReply;
-          return {
-            ok: reply !== "down",
-            status: reply === "down" ? 503 : 200,
-            headers: {},
-            text: JSON.stringify(reply),
-          };
-        }
-        fetches++;
-        asked.push({ url, authorization: init?.headers?.authorization });
-        if (init?.body) bodies.push(JSON.parse(init.body));
-        lastState = init?.body ? JSON.parse(init.body).state : undefined;
-        const good = ok && ![...failingHosts].some((h) => url.includes(h));
-        ok = true;
-        // A 2631-router server's own `confidence` is ignored; the router
-        // derives tier and effort confidence from `probabilities`.
-        const router = url.includes("router.example");
-        // The chosen tier carries `confidence`, the rest share what is left.
-        const probabilities = Object.fromEntries(
-          ["haiku", "sonnet", "opus", "fable"].map((t) => [t, t === tier ? confidence : (1 - confidence) / 3]),
-        );
-        const effortProbabilities = Object.fromEntries(
-          ["0", "1", "2"].map((k) => [k, Number(k) === Math.min(2, Math.max(0, Math.round(score))) ? scoreConfidence : (1 - scoreConfidence) / 2]),
+        const body = JSON.parse(init?.body ?? "{}") as Question;
+        asked.push({ url, authorization: init?.headers?.authorization, body });
+        const good = !failing;
+        failing = false;
+        // As the real one: never a level that was not offered.
+        const level = body.levels.reduce((best, l) =>
+          Math.abs(l - Number(answer.level)) < Math.abs(best - Number(answer.level)) ? l : best,
         );
         return {
           ok: good,
           status: good ? 200 : 500,
           headers: {},
-          text: JSON.stringify({
-            answers: {
-              tier: router
-                ? { type: "choice", choice: tier, confidence: 0.99, probabilities }
-                : { type: "choice", choice: tier, confidence, probabilities },
-              effort: router
-                ? { type: "score", score, confidence: 0.99, probabilities: effortProbabilities }
-                : { type: "score", score, confidence: scoreConfidence },
-            },
-          }),
+          text: JSON.stringify({ score: 2, domain: "code", held: null, decider: "mobius-1", failed: null, ms: 180, ...answer, level }),
         };
       },
     },
@@ -202,22 +147,21 @@ function load(
     hooks,
     $,
     listCalls: () => listCalls,
-    /** How many times Jev was asked, and the last text it was asked about. */
-    fetches: () => fetches,
+    /** How many times the router was asked, the last text it got, and every question. */
+    fetches: () => asked.length,
+    lastState: () => asked.at(-1)?.body.text,
+    asked: () => asked,
     /** Runs each live `$.clock.every` timer once; how many ran. */
     tick: () => timers.filter((t) => t.live).map((t) => t.fn()).length,
     invalidations: () => invalidations,
-    lastState: () => lastState,
-    /** What Jev answers from the next turn on. */
-    setTier: (name: string, c = 0.91, s = 2, sc = 0.9) => {
-      tier = name;
-      confidence = c;
-      score = s;
-      scoreConfidence = sc;
+    /** What the router answers from the next turn on; `more` is anything else in its reply. */
+    setTier: (tier: string, effort = "high", more: Record<string, unknown> = {}) => {
+      const level = TIERS.indexOf(tier as Tier);
+      answer = { level, score: level, effort, ...more };
     },
-    /** Makes only the next Jev call fail, so that one turn goes unrouted. */
+    /** Makes only the next router call fail, so that one turn has no answer. */
     fail: () => {
-      ok = false;
+      failing = true;
     },
     /** What `$.session.usage()` reports the context to be, or null for nothing yet. */
     setContext: (tokens: number | null) => {
@@ -227,22 +171,6 @@ function load(
     setAgentStatus: (status: string) => {
       agentStatus = status;
     },
-    /** What the catalog URL answers from now on, and how often it was asked. */
-    setCatalog: (reply: unknown) => {
-      catalogReply = reply;
-    },
-    catalogFetches: () => catalogFetches,
-    /** What the model list URL answers from now on, how often it was asked, and the key it saw. */
-    setModels: (reply: unknown) => {
-      modelsReply = reply;
-    },
-    modelsFetches: () => modelsFetches,
-    /** The routing requests so far, in order. */
-    asked: () => asked,
-    bodies: () => bodies,
-    /** Makes every routing request to a URL containing `host` fail. */
-    failHost: (host: string) => void failingHosts.add(host),
-    modelsKeySent: () => modelsKeySent,
     /** What `$.session.model()` returns. */
     setSessionModel: (model: string) => {
       sessionModel = model;
@@ -272,8 +200,8 @@ async function* modelSays(...texts: string[]) {
 }
 
 // A working turn's shape: 10k carried, 3k produced. With the harness's 1k
-// context (below) a downgrade pays, so the confidence bar is what the
-// sticky tests exercise; the cost-hold tests raise the context themselves.
+// context (below) a downgrade pays; the cost-hold tests raise the context
+// themselves.
 const usage = (model: string, input_tokens = 1000) => ({
   model,
   input_tokens,
@@ -322,10 +250,7 @@ describe("register: the route in the reply", () => {
     assert.equal(sent.model, "claude-opus-5-6");
     assert.equal(sent.effort, "high");
     // The latency is wall-clock, so it is matched loosely.
-    assert.match(
-      texts[0]!,
-      /^> ✳️ opus · high · Jev 91% · \d+ms\n\n---\n\nHello$/,
-    );
+    assert.match(texts[0]!, /^> ✳️ opus · high · score 2\.00 code · mobius-1 · \d+ms\n\n---\n\nHello$/);
     assert.equal(texts[1], " there.");
     assert.equal(
       chunks[0]!.kind,
@@ -355,7 +280,7 @@ describe("register: the route in the reply", () => {
   });
 
   test("an unrouted turn still says so at the top of its reply", async () => {
-    const { hooks, $ } = load({});
+    const { hooks, $, fetches } = load({ ROUTER_BASE_URL: undefined });
     await hooks.get("turn.start")!(
       $,
       { text: "x", turnId: "t3" },
@@ -373,8 +298,9 @@ describe("register: the route in the reply", () => {
     );
     assert.equal(
       chunks.find((c) => c.kind === "text")!.text,
-      "> ⚠️ not routed: no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set\n\n---\n\nreply",
+      "> ⚠️ not routed: ROUTER_BASE_URL is not set\n\n---\n\nreply",
     );
+    assert.equal(fetches(), 0, "and nothing was sent anywhere");
   });
 
   test("a step whose first chunks are not text waits for the text", async () => {
@@ -513,7 +439,7 @@ describe("register: the route in the reply", () => {
 
     const texts = chunks.filter((c) => c.kind === "text");
     const footer = texts.at(-1)!.text;
-    assert.match(footer, /```\nopus-5-6 ✓ high · Jev 91%/);
+    assert.match(footer, /```\nopus-5-6 ✓ high · score 2\.00 code · \$/);
     assert.match(footer, /\$/);
     assert.equal(
       chunks.at(-1)!.kind,
@@ -626,27 +552,20 @@ describe("register: the route in the reply", () => {
     );
   });
 
-  test("a turn started by a task notification is tagged notify, in the line and the footer", async () => {
-    const { hooks, $ } = load();
+  test("a turn started by a task notification is listed as the task's, and asks nothing", async () => {
+    const { hooks, $, fetches } = load();
     const notice =
       '<task-notification><task-id>abc</task-id><summary>Agent "reviewer" completed</summary></task-notification>';
-    await hooks.get("turn.start")!(
-      $,
-      { text: notice, turnId: "n1" },
-      async (e: unknown) => e,
-    );
+    await hooks.get("turn.start")!($, { text: notice, turnId: "n1" }, async (e: unknown) => e);
     const chunks = await collect(
-      hooks.get("turn.step")!($, { turnId: "n1", index: 0 }, () =>
-        answeredBy("claude-opus-5-6"),
-      ),
+      hooks.get("turn.step")!($, { turnId: "n1", index: 0 }, () => answeredBy("claude-opus-5-6")),
     );
     const texts = chunks.filter((c) => c.kind === "text").map((c) => c.text);
-    assert.match(texts[0]!, /^> ✳️ opus · high · Jev 91% · task finished · \d+ms/);
-    assert.match(texts.at(-1)!, /opus-5-6 ✓ high · Jev 91% · /);
-    const out = await hooks.get('command.run:{"command":"jev"}')!($, {
-      args: "",
-    });
-    assert.match(out.text, /\[task finished\] Agent "reviewer" completed/);
+    assert.equal(fetches(), 0, "the notice says nothing about the work");
+    assert.equal(texts[0], "reply", "no route line: nobody asked anything");
+    assert.match(texts.at(-1)!, /opus-5-6 · not routed: nothing to continue/);
+    const out = await hooks.get('command.run:{"command":"jev"}')!($, { args: "" });
+    assert.match(out.text, /not routed — nothing to continue/);
   });
 
   test("a subagent’s step, which no turn.start announced, is recorded unrouted with what ran it", async () => {
@@ -742,274 +661,11 @@ describe("register: the route in the reply", () => {
   });
 });
 
-describe("register: stickiness", () => {
-  /**
-   * A session whose env asks for stickiness, started: the env is read in
-   * session.start, which the engine always fires and a test must too.
-   */
-  const sticky = async (over: Record<string, string> = {}) => {
-    const kit = load({
-      AI_GATEWAY_API_KEY: "gw-key",
-      JEV_ROUTER_STICKY: "1",
-      ...over,
-    });
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    return kit;
-  };
-
-  /** Runs one turn end to end and says which model the request named. */
-  async function turn(hooks: Map<string, Function>, $: unknown, id: string) {
-    await hooks.get("turn.start")!(
-      $,
-      { text: "x", turnId: id },
-      async (e: unknown) => e,
-    );
-    let sent: { model?: string; effort?: string } = {};
-    const chunks = await collect(
-      hooks.get("turn.step")!(
-        $,
-        { turnId: id, index: 0 },
-        (e: { model: string }) => {
-          sent = e;
-          return answeredBy("claude-opus-5-6");
-        },
-      ),
-    );
-    return {
-      sent,
-      text: chunks
-        .filter((c) => c.kind === "text")
-        .map((c) => c.text)
-        .join(""),
-    };
-  }
-
-  test("with the flag off, a shaky switch still moves the model", async () => {
-    const { hooks, $, setTier } = load();
-    await turn(hooks, $, "a1");
-    setTier("haiku", 0.4);
-    const second = await turn(hooks, $, "a2");
-    assert.equal(second.sent.model, "claude-haiku-5-5");
-    assert.doesNotMatch(second.text, /held/);
-  });
-
-  test("with the flag on, a shaky switch is held on the last tier", async () => {
-    const { hooks, $, setTier } = await sticky();
-    await turn(hooks, $, "b1");
-    setTier("haiku", 0.4);
-    const second = await turn(hooks, $, "b2");
-    assert.equal(
-      second.sent.model,
-      "claude-opus-5-6",
-      "held on the first turn’s tier",
-    );
-    assert.match(second.text, /kept opus: Jev \d+% on haiku/);
-  });
-
-  test("a confident switch still goes through with the flag on", async () => {
-    const { hooks, $, setTier } = await sticky();
-    await turn(hooks, $, "c1");
-    setTier("haiku", 0.9);
-    const second = await turn(hooks, $, "c2");
-    assert.equal(second.sent.model, "claude-haiku-5-5");
-  });
-
-  test("the bar is read from the environment", async () => {
-    const { hooks, $, setTier } = await sticky({
-      JEV_ROUTER_STICKY_CONFIDENCE: "0.3",
-    });
-    await turn(hooks, $, "d1");
-    setTier("haiku", 0.4);
-    assert.equal(
-      (await turn(hooks, $, "d2")).sent.model,
-      "claude-haiku-5-5",
-      "0.4 clears a 0.3 bar",
-    );
-  });
-
-  test("effort moves on a held turn, since it keeps the same model", async () => {
-    const { hooks, $, setTier } = await sticky();
-    await turn(hooks, $, "e1");
-    setTier("haiku", 0.4, 0);
-    const second = await turn(hooks, $, "e2");
-    assert.equal(second.sent.model, "claude-opus-5-6");
-    assert.equal(second.sent.effort, "low");
-  });
-
-  test("a held turn becomes the tier the next turn holds to", async () => {
-    const { hooks, $, setTier } = await sticky();
-    await turn(hooks, $, "f1");
-    setTier("haiku", 0.4);
-    await turn(hooks, $, "f2");
-    const third = await turn(hooks, $, "f3");
-    assert.equal(
-      third.sent.model,
-      "claude-opus-5-6",
-      "still the tier that is actually running",
-    );
-  });
-
-  test("an unrouted turn does not become something to hold to", async () => {
-    const { hooks, $, setTier, fail } = await sticky();
-    await turn(hooks, $, "g1");
-    fail();
-    await turn(hooks, $, "g2");
-    setTier("haiku", 0.4);
-    const third = await turn(hooks, $, "g3");
-    assert.equal(
-      third.sent.model,
-      "claude-opus-5-6",
-      "the last turn that actually ran",
-    );
-  });
-
-  test("/jev says whether stickiness is on and what the bar is", async () => {
-    const { hooks, $ } = await sticky({ JEV_ROUTER_STICKY_CONFIDENCE: "0.6" });
-    const out = await hooks.get('command.run:{"command":"jev"}')!($, {
-      args: "",
-    });
-    assert.match(out.text, /sticky\s+on, switch needs 60%/);
-  });
-});
-
-describe("register: the sticky subcommand", () => {
-  const run = (hooks: Map<string, Function>, $: unknown, args: string) =>
-    hooks.get('command.run:{"command":"jev"}')!($, { args });
-
-  async function turn(hooks: Map<string, Function>, $: unknown, id: string) {
-    await hooks.get("turn.start")!(
-      $,
-      { text: "x", turnId: id },
-      async (e: unknown) => e,
-    );
-    let sent: { model?: string } = {};
-    await collect(
-      hooks.get("turn.step")!(
-        $,
-        { turnId: id, index: 0 },
-        (e: { model: string }) => {
-          sent = e;
-          return answeredBy("claude-opus-5-6");
-        },
-      ),
-    );
-    return sent;
-  }
-
-  test("/jev sticky before the first turn is not overwritten by a late env seed", async () => {
-    const { hooks, $, setTier } = load({
-      AI_GATEWAY_API_KEY: "gw-key",
-      JEV_ROUTER_STICKY: "1",
-      JEV_ROUTER_STICKY_CONFIDENCE: "0.9",
-    });
-    // No session.start — sticky must still honour the command.
-    await run(hooks, $, "sticky 0.3");
-    assert.match((await run(hooks, $, "")).text, /switch needs 30%/);
-    setTier("opus", 0.9);
-    await turn(hooks, $, "seed1");
-    assert.match(
-      (await run(hooks, $, "")).text,
-      /switch needs 30%/,
-      "env seed must not clobber the command",
-    );
-    setTier("haiku", 0.4);
-    assert.equal(
-      (await turn(hooks, $, "seed2")).model,
-      "claude-haiku-5-5",
-      "0.4 clears the 0.3 bar",
-    );
-  });
-
-  test("/jev sticky off before the first turn stays off when env asked for sticky", async () => {
-    const { hooks, $, setTier } = load({
-      AI_GATEWAY_API_KEY: "gw-key",
-      JEV_ROUTER_STICKY: "1",
-      JEV_ROUTER_STICKY_CONFIDENCE: "0.9",
-    });
-    await run(hooks, $, "sticky off");
-    setTier("opus", 0.9);
-    await turn(hooks, $, "off1");
-    setTier("haiku", 0.4);
-    assert.equal((await turn(hooks, $, "off2")).model, "claude-haiku-5-5");
-    assert.match((await run(hooks, $, "")).text, /sticky\s+off/);
-  });
-
-  test("/jev sticky turns it on for the session, with no env var set", async () => {
-    const { hooks, $, setTier } = load();
-    await turn(hooks, $, "h1");
-    await run(hooks, $, "sticky");
-    setTier("haiku", 0.4);
-    assert.equal((await turn(hooks, $, "h2")).model, "claude-opus-5-6", "held");
-  });
-
-  test("/jev --sticky is the same command, since that is what people type", async () => {
-    const { hooks, $, setTier } = load();
-    await turn(hooks, $, "i1");
-    await run(hooks, $, "--sticky");
-    setTier("haiku", 0.4);
-    assert.equal((await turn(hooks, $, "i2")).model, "claude-opus-5-6");
-  });
-
-  test("/jev sticky off turns it back off", async () => {
-    const { hooks, $, setTier } = load({
-      AI_GATEWAY_API_KEY: "gw-key",
-      JEV_ROUTER_STICKY: "1",
-    });
-    await turn(hooks, $, "j1");
-    await run(hooks, $, "sticky off");
-    setTier("haiku", 0.4);
-    assert.equal(
-      (await turn(hooks, $, "j2")).model,
-      "claude-haiku-5-5",
-      "switched",
-    );
-  });
-
-  test("/jev sticky 0.3 sets the bar for the session", async () => {
-    const { hooks, $, setTier } = load();
-    await turn(hooks, $, "k1");
-    const out = await run(hooks, $, "sticky 0.3");
-    assert.match(out.text, /30%/);
-    setTier("haiku", 0.4);
-    assert.equal(
-      (await turn(hooks, $, "k2")).model,
-      "claude-haiku-5-5",
-      "0.4 clears a 0.3 bar",
-    );
-  });
-
-  test("the env var is the session’s starting value, and the command overrides it", async () => {
-    const { hooks, $ } = load({
-      AI_GATEWAY_API_KEY: "gw-key",
-      JEV_ROUTER_STICKY: "1",
-      JEV_ROUTER_STICKY_CONFIDENCE: "0.9",
-    });
-    await hooks.get("session.start")!($, {}, async (e: unknown) => e);
-    assert.match(
-      (await run(hooks, $, "")).text,
-      /sticky\s+on, switch needs 90%/,
-    );
-    await run(hooks, $, "sticky 0.5");
-    assert.match(
-      (await run(hooks, $, "")).text,
-      /sticky\s+on, switch needs 50%/,
-    );
-  });
-
-  test("a bar that makes no sense changes nothing and says so", async () => {
-    const { hooks, $ } = load();
-    await run(hooks, $, "sticky 0.5");
-    const out = await run(hooks, $, "sticky 7000");
-    assert.match(out.text, /between/);
-    assert.match((await run(hooks, $, "")).text, /switch needs 50%/);
-  });
-});
-
 describe("register: a tier named in the prompt", () => {
   const started = async (over: Record<string, string> = {}) => {
     const kit = load({
-      AI_GATEWAY_API_KEY: "gw-key",
-      JEV_ROUTER_STICKY: "1",
+      
+      
       ...over,
     });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
@@ -1049,72 +705,62 @@ describe("register: a tier named in the prompt", () => {
 
   test("beats stickiness: 'use opus' is not held on fable", async () => {
     const { hooks, $, setTier, fetches } = await started();
-    setTier("fable", 0.9);
+    setTier("fable");
     await turn(hooks, $, "f1", "plan the migration");
     const asked = fetches();
-    setTier("opus", 0.43, 1);
+    setTier("opus", "medium");
     const second = await turn(hooks, $, "f2", "use opus for this");
     assert.equal(second.sent.model, "claude-opus-5-6");
     assert.equal(second.sent.effort, "medium");
-    assert.equal(fetches(), asked, "forced skips Jev");
+    assert.equal(fetches(), asked, "forced skips the router");
     assert.match(second.text, /opus · medium · your pick/);
     assert.doesNotMatch(second.text, /held/);
   });
 
-  test("needs no answer from Jev", async () => {
-    const { hooks, $, fail, fetches } = await started();
-    const asked = fetches();
-    fail();
-    const t = await turn(hooks, $, "f3", "switch to haiku");
-    assert.equal(t.sent.model, "claude-haiku-5-5");
-    assert.equal(fetches(), asked, "Jev is not called");
-    assert.match(t.text, /haiku · medium · your pick/);
-  });
-
-  test("NOJEV at the start leaves the turn to the session model, without asking Jev", async () => {
+  test("NOJEV at the start leaves the turn to the session model, without asking the router", async () => {
     const { hooks, $, setTier, fetches } = await started();
-    setTier("fable", 0.9);
+    setTier("fable");
     await turn(hooks, $, "nj1", "plan the migration");
     const asked = fetches();
     const t = await turn(hooks, $, "nj2", "NOJEV fix the typo");
-    assert.equal(fetches(), asked, "Jev is not asked");
+    assert.equal(fetches(), asked, "the router is not asked");
     assert.equal(t.sent.model, undefined, "the request is not rewritten");
     assert.equal(t.sent.effort, undefined);
     assert.match(t.text, /not routed: you started with NOJEV/);
     // The turn after is routed again.
-    setTier("opus", 0.9);
+    setTier("opus");
     const after = await turn(hooks, $, "nj3", "now review the design");
     assert.equal(after.sent.model, "claude-opus-5-6");
-    assert.ok(fetches() > asked, "Jev is asked again");
+    assert.ok(fetches() > asked, "the router is asked again");
   });
 
   test("cannot name a tier the environment excluded", async () => {
     const { hooks, $, setTier } = await started({ JEV_ROUTER_EXCLUDE: "fable" });
-    setTier("opus", 0.9);
+    setTier("opus");
     const t = await turn(hooks, $, "f4", "use fable and plan it");
-    assert.equal(t.sent.model, "claude-opus-5-6", "Jev’s pick stands");
+    assert.equal(t.sent.model, "claude-opus-5-6", "the router's pick stands");
     assert.doesNotMatch(t.text, /your pick/);
   });
 
-  test("a forced Sonnet turn skips Jev and says forced", async () => {
+  test("a forced Sonnet turn skips the router and says forced", async () => {
     const { hooks, $, setTier, fetches } = await started({
       JEV_ROUTER_CEILING: "max",
     });
-    setTier("sonnet", 0.9, 1, 0.9);
+    setTier("sonnet", "medium");
     await turn(hooks, $, "fs1", "small edit");
     const asked = fetches();
-    setTier("sonnet", 0.9, 3, 0.2);
+    setTier("sonnet", "xhigh");
     const t = await turn(hooks, $, "fs2", "use sonnet for this");
     assert.equal(t.sent.effort, "medium", "forced defaults effort");
-    assert.equal(fetches(), asked, "Jev is not asked");
+    assert.equal(fetches(), asked, "the router is not asked");
     assert.match(t.text, /your pick/);
-    assert.doesNotMatch(t.text, /kept \w+: Jev/);
+    assert.doesNotMatch(t.text, /kept \w+: the router/);
   });
 });
 
 describe("register: a bare go-ahead", () => {
   const started = async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return kit;
   };
@@ -1150,197 +796,66 @@ describe("register: a bare go-ahead", () => {
     };
   }
 
-  test("runs on the previous turn’s tier and effort, without asking Jev", async () => {
-    const { hooks, $, setTier, fetches } = await started();
-    setTier("fable", 0.9, 3);
+  test("is the router's to judge: it is told what the conversation runs on", async () => {
+    const { hooks, $, setTier, asked } = await started();
+    setTier("fable", "xhigh");
     await turn(hooks, $, "g1", "plan the migration");
-    const asked = fetches();
-    // Jev would say haiku at 1.00 here (measured), which clears any bar.
-    setTier("haiku", 1, 0);
+    assert.equal(asked()[0]!.body.previous, 2, "the session's own opus: its cache is warm");
+    setTier("fable", "xhigh", { score: 0.1, held: "short follow-up" });
     const second = await turn(hooks, $, "g2", "yes");
+    assert.deepEqual(asked().at(-1)!.body, {
+      text: "yes",
+      levels: [0, 1, 2, 3],
+      previous: 3,
+      previous_effort: "xhigh",
+      client: "Claude Code",
+    });
     assert.equal(second.sent.model, "claude-fable-5-2");
-    // xhigh is exactly the default ceiling, so it is not capped at all; the
-    // go-ahead carries the same effort Jev asked for.
     assert.equal(second.sent.effort, "xhigh");
-    assert.equal(fetches(), asked, "no round trip for a go-ahead");
-    assert.match(second.text, /fable · xhigh · continuing · 0ms/);
+    assert.match(second.text, /fable · xhigh · score 0\.10 code · mobius-1 · stayed on fable: short follow-up · \d+ms/);
   });
 
-  test("does not carry a hold tag over from the turn it continues", async () => {
-    const { hooks, $, setTier } = await started();
-    setTier("fable", 0.9);
-    await turn(hooks, $, "g3", "plan it");
-    setTier("haiku", 0.4);
-    const held = await turn(hooks, $, "g4", "now the tests");
-    assert.match(held.text, /kept fable: Jev \d+% on haiku/);
-    const go = await turn(hooks, $, "g5", "ok");
-    assert.equal(go.sent.model, "claude-fable-5-2");
-    assert.doesNotMatch(go.text, /kept/);
-    assert.match(go.text, /continuing/);
+  test("in a fresh session the router is told of nothing running", async () => {
+    const { hooks, $, setContext, asked } = await started();
+    setContext(null);
+    await turn(hooks, $, "g6", "yes");
+    assert.equal(asked()[0]!.body.previous, undefined);
+    assert.equal(asked()[0]!.body.previous_effort, undefined);
   });
 
-  test("on the first turn there is nothing to continue, so the session model stays", async () => {
-    const { hooks, $, setTier, fetches } = await started();
-    setTier("haiku", 1, 0);
-    const t = await turn(hooks, $, "g6", "yes");
-    assert.equal(fetches(), 0, "Jev is not asked; it would clear sticky");
-    assert.equal(t.sent.model, undefined, "left on the session model");
-    assert.match(t.text, /not routed/);
-    assert.match(t.text, /nothing to continue/);
-  });
-
-  test("becomes what the next turn holds to", async () => {
-    const { hooks, $, setTier } = await started();
-    setTier("fable", 0.9);
+  test("after a compaction the router is still told where the work was", async () => {
+    const { hooks, $, setTier, setContext, asked } = await started();
+    setTier("fable", "xhigh");
     await turn(hooks, $, "g7", "plan it");
+    await hooks.get("session.compact")!($, { trigger: "auto", messages: [] }, async (e: unknown) => e);
+    setContext(null);
     await turn(hooks, $, "g8", "go ahead");
-    setTier("haiku", 0.4);
-    const t = await turn(hooks, $, "g9", "and the tests");
-    assert.equal(t.sent.model, "claude-fable-5-2", "held to fable, via the go-ahead");
+    assert.equal(asked().at(-1)!.body.previous, 3);
   });
 
-  test("when Jev fails, the turn stays on the tier running, and a go-ahead continues it", async () => {
-    const { hooks, $, setTier, fail, fetches } = await started();
-    setTier("fable", 0.9, 3);
+  test("when the router fails, the turn stays on the tier running", async () => {
+    const { hooks, $, setTier, fail, asked } = await started();
+    setTier("fable", "xhigh");
     await turn(hooks, $, "u1", "plan it");
     fail();
     const failed = await turn(hooks, $, "u2", "timeout turn");
     assert.equal(failed.sent.model, "claude-fable-5-2", "stayed on fable, not a switch to the session model");
-    assert.match(failed.text, /kept fable: Jev /);
-    assert.doesNotMatch(failed.text, /Jev 0%/);
-    const asked = fetches();
-    setTier("haiku", 1, 0);
-    const go = await turn(hooks, $, "u3", "yes");
-    assert.equal(fetches(), asked, "Jev is not asked");
-    assert.equal(go.sent.model, "claude-fable-5-2");
+    assert.match(failed.text, /fable · xhigh · no score: HTTP 500/);
+    await turn(hooks, $, "u3", "yes");
+    assert.equal(asked().at(-1)!.body.previous, 3, "and the next question says so");
   });
 
-  test("after /jev off then on, a go-ahead does not replay the pre-off route", async () => {
-    const { hooks, $, setTier, fetches } = await started();
-    const run = (args: string) =>
-      hooks.get('command.run:{"command":"jev"}')!($, { args });
-    setTier("fable", 0.9, 3);
+  test("after /jev off then on, the router is told what answered meanwhile, not the pre-off route", async () => {
+    const { hooks, $, setTier, asked } = await started();
+    const run = (args: string) => hooks.get('command.run:{"command":"jev"}')!($, { args });
+    setTier("fable", "xhigh");
     await turn(hooks, $, "o1", "plan it");
     await run("off");
-    await turn(hooks, $, "o2", "session turn while off");
+    await hooks.get("turn.start")!($, { text: "session turn while off", turnId: "o2" }, async (e: unknown) => e);
+    await collect(hooks.get("turn.step")!($, { turnId: "o2", index: 0 }, () => answeredBy("claude-sonnet-5-6")));
     await run("on");
-    const asked = fetches();
-    setTier("haiku", 1, 0);
-    const go = await turn(hooks, $, "o3", "yes");
-    assert.equal(fetches(), asked);
-    assert.equal(go.sent.model, undefined);
-    assert.match(go.text, /nothing to continue/);
-  });
-});
-
-describe("register: effort on Sonnet", () => {
-  const started = async (over: Record<string, string> = {}) => {
-    const kit = load({
-      AI_GATEWAY_API_KEY: "gw-key",
-      JEV_ROUTER_STICKY: "1",
-      JEV_ROUTER_CEILING: "max",
-      ...over,
-    });
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    return kit;
-  };
-  const run = (hooks: Map<string, Function>, $: unknown, args: string) =>
-    hooks.get('command.run:{"command":"jev"}')!($, { args });
-
-  async function turn(hooks: Map<string, Function>, $: unknown, id: string) {
-    await hooks.get("turn.start")!(
-      $,
-      { text: "x", turnId: id },
-      async (e: unknown) => e,
-    );
-    let sent: { model?: string; effort?: string } = {};
-    const chunks = await collect(
-      hooks.get("turn.step")!(
-        $,
-        { turnId: id, index: 0 },
-        (e: { model: string; effort: string }) => {
-          sent = e;
-          return answeredBy(e.model);
-        },
-      ),
-    );
-    return {
-      sent,
-      text: chunks
-        .filter((c) => c.kind === "text")
-        .map((c) => c.text)
-        .join(""),
-    };
-  }
-
-  test("on Sonnet 5.5 a shaky effort change goes through: its effort change keeps the cache", async () => {
-    const { hooks, $, setTier } = await started();
-    setTier("sonnet", 0.9, 1, 0.9);
-    await turn(hooks, $, "s1a");
-    setTier("sonnet", 0.9, 3, 0.49);
-    const t = await turn(hooks, $, "s2a");
-    assert.equal(t.sent.model, "claude-sonnet-5-6");
-    assert.equal(t.sent.effort, "xhigh");
-    assert.doesNotMatch(t.text, /kept/);
-  });
-
-  test("a shaky effort change while staying on Sonnet 5 keeps the last effort", async () => {
-    // Sonnet 5 has no per-message effort: an effort change rewrites its cache.
-    const { hooks, $, setTier } = await started();
-    // After the session starts: starting it points the tiers at the built-in models again.
-    setLadderModels({ sonnet: "claude-sonnet-5" });
-    setTier("sonnet", 0.9, 1, 0.9);
-    await turn(hooks, $, "s1");
-    setTier("sonnet", 0.9, 3, 0.49);
-    const t = await turn(hooks, $, "s2");
-    setLadderModels(null);
-    assert.equal(t.sent.model, "claude-sonnet-5");
-    assert.equal(t.sent.effort, "medium", "the previous effort, not xhigh");
-    assert.match(t.text, /sonnet · medium · Jev 90% · kept medium: Jev 49% on xhigh/);
-  });
-
-  test("the bar is the session’s, so /jev sticky 0.3 lowers it here too", async () => {
-    const { hooks, $, setTier } = await started();
-    setTier("sonnet", 0.9, 1, 0.9);
-    await turn(hooks, $, "s3");
-    await run(hooks, $, "sticky 0.3");
-    setTier("sonnet", 0.9, 3, 0.49);
-    const t = await turn(hooks, $, "s4");
-    assert.equal(t.sent.effort, "xhigh", "0.49 clears a 0.3 bar");
-    assert.doesNotMatch(t.text, /held/);
-  });
-
-  test("on Opus the same change goes through: effort is free there", async () => {
-    const { hooks, $, setTier } = await started();
-    setTier("opus", 0.9, 1, 0.9);
-    await turn(hooks, $, "s5");
-    setTier("opus", 0.9, 3, 0.1);
-    const t = await turn(hooks, $, "s6");
-    assert.equal(t.sent.effort, "xhigh");
-  });
-
-  test("with stickiness off nothing is held, on Sonnet either", async () => {
-    const { hooks, $, setTier } = load({
-      AI_GATEWAY_API_KEY: "gw-key",
-      JEV_ROUTER_CEILING: "max",
-    });
-    setTier("sonnet", 0.9, 1, 0.9);
-    await turn(hooks, $, "s7");
-    setTier("sonnet", 0.9, 3, 0.1);
-    assert.equal((await turn(hooks, $, "s8")).sent.effort, "xhigh");
-  });
-
-  test("the default ceiling caps a cleared Sonnet effort flip at xhigh", async () => {
-    const { hooks, $, setTier } = await started({
-      JEV_ROUTER_CEILING: "",
-    });
-    setTier("sonnet", 0.9, 1, 0.9);
-    await turn(hooks, $, "s9");
-    await run(hooks, $, "sticky 0.3");
-    setTier("sonnet", 0.9, 4, 0.49);
-    const t = await turn(hooks, $, "s10");
-    assert.equal(t.sent.effort, "xhigh");
-    assert.match(t.text, /capped from max/);
+    await turn(hooks, $, "o3", "yes");
+    assert.equal(asked().at(-1)!.body.previous, 1);
   });
 });
 
@@ -1384,9 +899,9 @@ describe("register: a spawned subagent", () => {
     return { passed: passed as { model?: string } | null, started, sent, chunks };
   }
 
-  test("is classified on its task and given the model Jev picks", async () => {
+  test("is classified on its task and given the model the router picks", async () => {
     const kit = load();
-    kit.setTier("haiku", 0.98, 1);
+    kit.setTier("haiku", "medium");
     const { passed, started, sent, lastStateWas } = {
       ...(await spawnAndStep(kit, spawnOf())),
       lastStateWas: kit.lastState(),
@@ -1400,7 +915,7 @@ describe("register: a spawned subagent", () => {
 
   test("its steps carry no route line and no footer: they are a tool result", async () => {
     const kit = load();
-    kit.setTier("haiku", 0.98);
+    kit.setTier("haiku");
     const { chunks } = await spawnAndStep(kit, spawnOf());
     const texts = chunks.filter((c) => c.kind === "text").map((c) => c.text);
     assert.deepEqual(texts, ["reply"]);
@@ -1408,12 +923,12 @@ describe("register: a spawned subagent", () => {
 
   test("/jev shows the spawn under the agent, routed", async () => {
     const kit = load();
-    kit.setTier("haiku", 0.98, 1);
+    kit.setTier("haiku", "medium");
     await spawnAndStep(kit, spawnOf());
     const out = await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, {
       args: "",
     });
-    assert.match(out.text, /haiku·medium  Jev 98%  \[Explore agent\] Count hook files/);
+    assert.match(out.text, /haiku·medium  score 0\.00 code · mobius-1  \[Explore agent\] Count hook files/);
     assert.equal(
       out.text.split("\n").filter((l: string) => /\[Explore agent\]/.test(l)).length,
       1,
@@ -1421,35 +936,23 @@ describe("register: a spawned subagent", () => {
     );
   });
 
-  test("a shaky pick leaves the spawn on its own model, and says so", async () => {
-    const kit = load();
-    kit.setTier("sonnet", 0.22);
-    const { passed, sent } = await spawnAndStep(kit, spawnOf());
-    assert.equal(passed?.model, undefined);
-    assert.equal(sent.model, "claude-fable-5-2", "the step is left alone too");
-    const out = await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, {
-      args: "",
-    });
-    assert.match(out.text, /not routed — .*Jev 22% on sonnet, needs 50%/);
-  });
-
   test("a call that named a model is the caller’s decision", async () => {
     const kit = load();
-    kit.setTier("haiku", 0.98);
+    kit.setTier("haiku");
     const { passed } = await spawnAndStep(kit, spawnOf({ model: "opus" }));
     assert.equal(passed?.model, "opus");
-    assert.equal(kit.fetches(), 0, "Jev is not even asked");
+    assert.equal(kit.fetches(), 0, "the router is not even asked");
   });
 
   test("a fork inherits, so it is not asked about either", async () => {
     const kit = load();
-    kit.setTier("haiku", 0.98);
+    kit.setTier("haiku");
     const { passed } = await spawnAndStep(kit, spawnOf({ fork: true }));
     assert.equal(passed?.model, undefined);
     assert.equal(kit.fetches(), 0);
   });
 
-  test("a spawn Jev cannot answer is left alone, and the reason kept", async () => {
+  test("a spawn the router cannot answer is left alone, and the reason kept", async () => {
     const kit = load();
     kit.fail();
     const { passed } = await spawnAndStep(kit, spawnOf());
@@ -1461,13 +964,13 @@ describe("register: a spawned subagent", () => {
   });
 
   test("the parent’s tier is not a hold: no cache to keep warm", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    // A main turn on fable, then a spawn Jev reads as haiku at 0.6: under the
+    // A main turn on fable, then a spawn the router reads as haiku at 0.6: under the
     // 0.75 sticky bar, over the 0.5 subagent bar. Stickiness must not apply.
-    kit.setTier("fable", 0.9);
+    kit.setTier("fable");
     await kit.hooks.get("turn.start")!(kit.$, { text: "plan it", turnId: "m1" }, async (e: unknown) => e);
-    kit.setTier("haiku", 0.6);
+    kit.setTier("haiku");
     const { passed } = await spawnAndStep(kit, spawnOf());
     assert.equal(passed?.model, "claude-haiku-5-5");
   });
@@ -1475,7 +978,7 @@ describe("register: a spawned subagent", () => {
   test("routing off leaves spawns alone", async () => {
     const kit = load();
     await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "off" });
-    kit.setTier("haiku", 0.98);
+    kit.setTier("haiku");
     const { passed } = await spawnAndStep(kit, spawnOf());
     assert.equal(passed?.model, undefined);
     assert.equal(kit.fetches(), 0);
@@ -1483,7 +986,7 @@ describe("register: a spawned subagent", () => {
 
   test("routing off stops steps of a spawn made while on", async () => {
     const kit = load();
-    kit.setTier("haiku", 0.98, 1);
+    kit.setTier("haiku", "medium");
     await kit.hooks.get("agent.spawn")!(
       kit.$,
       spawnOf(),
@@ -1516,7 +1019,7 @@ describe("register: a spawned subagent", () => {
 
   test("routing on again mid-agent keeps the spawn decision", async () => {
     const kit = load();
-    kit.setTier("haiku", 0.98, 1);
+    kit.setTier("haiku", "medium");
     await kit.hooks.get("agent.spawn")!(
       kit.$,
       spawnOf(),
@@ -1555,7 +1058,7 @@ describe("register: a spawned subagent", () => {
 
 describe("register: a downgrade priced against the context", () => {
   const started = async (over: Record<string, string | undefined> = {}) => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1", ...over });
+    const kit = load({ ...over });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return kit;
   };
@@ -1595,22 +1098,22 @@ describe("register: a downgrade priced against the context", () => {
 
   test("at a working context a confident haiku pick stays on fable, and the line prices it", async () => {
     const { hooks, $, setTier, setContext } = await started();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "p1", "plan the migration");
     setContext(150_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "p2", "what is 2+2");
     assert.equal(t.sent.model, "claude-fable-5-2");
-    assert.equal(t.sent.effort, "low", "Jev's effort still applies");
+    assert.equal(t.sent.effort, "low", "the router's effort still applies");
     assert.match(t.text, /kept fable: haiku costs \$\d+\.\d+ vs \$\d/);
   });
 
   test("at a small context the same pick goes through", async () => {
     const { hooks, $, setTier, setContext } = await started();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "q1", "plan the migration");
     setContext(500);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "q2", "what is 2+2");
     assert.equal(t.sent.model, "claude-haiku-5-5");
     assert.doesNotMatch(t.text, /held/);
@@ -1619,52 +1122,36 @@ describe("register: a downgrade priced against the context", () => {
   test("without the engine's count, the last turn's own usage stands in", async () => {
     const { hooks, $, setTier, setContext } = await started();
     setContext(null);
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     // answeredBy carries 10k and produces 3k; from 10k a fable→haiku
     // downgrade does not pay (its break-even is ~6k), so a hold here proves
     // the fallback was read: with nothing known, nothing would be held.
     await turn(hooks, $, "r1", "plan the migration");
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "r2", "2+2");
     assert.equal(t.sent.model, "claude-fable-5-2");
     assert.match(t.text, /kept fable: haiku costs \$/);
   });
 
-  test("haiku outgrown at 300k with Jev on fable over the upgrade limit moves up only as far as it must", async () => {
+  test("haiku outgrown at 300k with the router on fable over the upgrade limit moves up only as far as it must", async () => {
     const { hooks, $, setTier, setContext } = await started();
-    setTier("haiku", 0.95, 0);
+    setTier("haiku", "low");
     await turn(hooks, $, "u1", "2+2");
     setContext(300_000);
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     const t = await turn(hooks, $, "u2", "plan it");
     assert.equal(t.sent.model, "claude-sonnet-5-6", "the cheapest tier that fits, not fable");
-    assert.match(t.text, /haiku too long, moved up only to sonnet \(Jev wanted fable\)/);
+    assert.match(t.text, /haiku too long, moved up only to sonnet \(wanted fable\)/);
     assert.doesNotMatch(t.text, /costs \$/, "no figures from a verdict that no longer applies");
-  });
-
-  test("/jev sticky off drops the confidence bar only; /jev price off drops the price checks", async () => {
-    const { hooks, $, setTier, setContext } = await started();
-    setTier("fable", 0.95, 3);
-    await turn(hooks, $, "s1", "plan");
-    await run(hooks, $, "sticky off");
-    setContext(150_000);
-    setTier("haiku", 0.99, 0);
-    const held = await turn(hooks, $, "s2", "2+2");
-    assert.equal(held.sent.model, "claude-fable-5-2", "the price check still holds");
-    assert.match(held.text, /kept fable: haiku costs/);
-    assert.match((await run(hooks, $, "price off")).text, /^price checks off/);
-    setTier("haiku", 0.99, 0);
-    assert.equal((await turn(hooks, $, "s3", "2+2 again")).sent.model, "claude-haiku-5-5");
-    assert.match((await run(hooks, $, "")).text, /price\s+off \(\/jev price on\)/);
   });
 
   test("JEV_ROUTER_PRICE_CHECK=0 seeds the price checks off, and /jev price is kept across a reload", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-PRICE" };
-    const first = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_PRICE_CHECK: "0" }, shared);
+    const first = load({ JEV_ROUTER_PRICE_CHECK: "0" }, shared);
     await first.hooks.get("session.start")!(first.$, {}, async (e: unknown) => e);
     assert.match((await run(first.hooks, first.$, "")).text, /price\s+off/);
     await run(first.hooks, first.$, "price on");
-    const again = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_PRICE_CHECK: "0" }, shared);
+    const again = load({ JEV_ROUTER_PRICE_CHECK: "0" }, shared);
     await again.hooks.get("session.start")!(again.$, {}, async (e: unknown) => e);
     assert.match((await run(again.hooks, again.$, "")).text, /price\s+on/);
   });
@@ -1672,10 +1159,10 @@ describe("register: a downgrade priced against the context", () => {
   test("the five-minute cache is read from the environment and moves the bar", async () => {
     const at = async (ttl: string | undefined, context: number) => {
       const { hooks, $, setTier, setContext } = await started({ JEV_ROUTER_CACHE_TTL: ttl });
-      setTier("fable", 0.95, 3);
+      setTier("fable", "xhigh");
       await turn(hooks, $, "t1", "plan");
       setContext(context);
-      setTier("haiku", 0.99, 0);
+      setTier("haiku", "low");
       return (await turn(hooks, $, "t2", "2+2")).sent.model;
     };
     // The output is taken as the last turn's or 1.5k, whichever is smaller, so
@@ -1686,7 +1173,7 @@ describe("register: a downgrade priced against the context", () => {
 
   test("/jev shows the context and the break-even, and the session's dollars", async () => {
     const { hooks, $, setTier, setContext } = await started();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "v1", "plan");
     setContext(200_000);
     const status = await run(hooks, $, "");
@@ -1695,14 +1182,14 @@ describe("register: a downgrade priced against the context", () => {
     assert.match(status.text, /fable-5-2 ✓ · \$0\.\d+ · 10k in \(90% cached\) · 3k out/);
   });
 
-  test("a compaction forgets what was running, so the next turn starts from Jev", async () => {
+  test("a compaction forgets what was running, so the next turn starts from the router", async () => {
     const { hooks, $, setTier, setContext } = await started();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "w1", "plan");
     setContext(200_000);
     await hooks.get("session.compact")!($, { trigger: "auto" }, async (e: unknown) => e);
     setContext(null);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "w2", "2+2");
     assert.equal(t.sent.model, "claude-haiku-5-5", "nothing to hold to");
     assert.doesNotMatch(t.text, /held/);
@@ -1710,18 +1197,18 @@ describe("register: a downgrade priced against the context", () => {
 
   test("a precompute compaction changes nothing", async () => {
     const { hooks, $, setTier, setContext } = await started();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "x1", "plan");
     setContext(150_000);
     await hooks.get("session.compact")!($, { trigger: "precompute" }, async (e: unknown) => e);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     assert.equal((await turn(hooks, $, "x2", "2+2")).sent.model, "claude-fable-5-2");
   });
 });
 
 describe("register: the ceiling subcommand", () => {
   const started = async (over: Record<string, string | undefined> = {}) => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", ...over });
+    const kit = load({ ...over });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return kit;
   };
@@ -1751,9 +1238,9 @@ describe("register: the ceiling subcommand", () => {
     };
   }
 
-  test("the default caps Jev's max at xhigh and says so", async () => {
+  test("the default caps the router's max at xhigh and says so", async () => {
     const { hooks, $, setTier } = await started();
-    setTier("fable", 0.9, 4);
+    setTier("fable", "max");
     const t = await turn(hooks, $, "c0");
     assert.equal(t.sent.effort, "xhigh");
     assert.match(t.text, /capped from max/);
@@ -1762,7 +1249,7 @@ describe("register: the ceiling subcommand", () => {
 
   test("/jev ceiling xhigh lets xhigh through on every tier", async () => {
     const { hooks, $, setTier } = await started();
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     await run(hooks, $, "ceiling xhigh");
     const t = await turn(hooks, $, "c1");
     assert.equal(t.sent.effort, "xhigh");
@@ -1772,16 +1259,16 @@ describe("register: the ceiling subcommand", () => {
   test("/jev ceiling medium fable lowers one tier and leaves the rest", async () => {
     const { hooks, $, setTier } = await started();
     await run(hooks, $, "ceiling medium fable");
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     assert.equal((await turn(hooks, $, "c2")).sent.effort, "medium");
-    setTier("opus", 0.9, 3);
+    setTier("opus", "xhigh");
     assert.equal((await turn(hooks, $, "c3")).sent.effort, "xhigh");
     assert.match((await run(hooks, $, "")).text, /ceiling\s+xhigh \(fable: medium\)/);
   });
 
   test("the environment seeds it, and the command overrides", async () => {
     const { hooks, $, setTier } = await started({ JEV_ROUTER_CEILING: "high" });
-    setTier("fable", 0.9, 4);
+    setTier("fable", "max");
     assert.equal((await turn(hooks, $, "c4")).sent.effort, "high");
     await run(hooks, $, "ceiling off");
     assert.equal((await turn(hooks, $, "c5")).sent.effort, "max");
@@ -1789,14 +1276,14 @@ describe("register: the ceiling subcommand", () => {
 
   test("a score past max is max, never a rung the engine lacks", async () => {
     const { hooks, $, setTier } = await started({ JEV_ROUTER_CEILING: "off" });
-    setTier("fable", 0.9, 5);
+    setTier("fable", "max");
     assert.equal((await turn(hooks, $, "c6")).sent.effort, "max");
   });
 
   test("an effort on its own is the ceiling's shorthand", async () => {
     const { hooks, $, setTier } = await started();
     assert.match((await run(hooks, $, "medium fable")).text, /xhigh \(fable: medium\)/);
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     assert.equal((await turn(hooks, $, "sh1")).sent.effort, "medium");
     assert.match((await run(hooks, $, "medium")).text, /medium for all/);
   });
@@ -1826,7 +1313,7 @@ describe("register: the ceiling subcommand", () => {
 
 describe("register: the tiers subcommand", () => {
   const started = async (over: Record<string, string | undefined> = {}, shared?: { store: Map<string, unknown>; id: string }) => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", ...over }, shared);
+    const kit = load(over, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return kit;
   };
@@ -1856,54 +1343,50 @@ describe("register: the tiers subcommand", () => {
     };
   }
 
-  test("a turned-off tier is not routed to, even when Jev picks it", async () => {
-    const { hooks, $, setTier } = await started();
+  test("a turned-off tier is not offered, and an answer naming it anyway is refused", async () => {
+    const { hooks, $, setTier, asked } = await started();
     await run(hooks, $, "tiers off fable");
-    setTier("fable", 0.95, 3);
-    const t = await turn(hooks, $, "tf1");
-    assert.equal(t.sent.model, undefined, "fable was refused, so nothing was routed");
-    assert.match(t.text, /not routed/);
+    setTier("fable", "xhigh");
+    assert.equal((await turn(hooks, $, "tf1")).sent.model, "claude-opus-5-6");
+    assert.deepEqual(asked().at(-1)!.body.levels, [0, 1, 2]);
+    $.http.fetch = async () => ({ ok: true, status: 200, headers: {}, text: '{"level":3,"score":3,"effort":"high"}' });
+    const t = await turn(hooks, $, "tf1b");
+    assert.equal(t.sent.model, "claude-opus-5-6", "stays where it was");
+    assert.match(t.text, /no score: answered something else than a decision/);
   });
 
   test("turning it back on lets the same pick through", async () => {
     const { hooks, $, setTier } = await started();
     await run(hooks, $, "tiers off fable");
     await run(hooks, $, "tiers on fable");
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     assert.equal((await turn(hooks, $, "tf2")).sent.model, "claude-fable-5-2");
   });
 
-  describe("turning a tier off actually stops using it once it is already running (production defaults: sticky and price both on)", () => {
-    // Every one of these held to the excluded tier before the fix, because
-    // stickiness, the price checks, the window guard and the Jev-failure
-    // stay all read `running`/`continueFrom` as "safe to stay on" without
-    // checking it was still offered. `/jev tiers off fable` alone (sticky
-    // off, the describe-level default) does not exercise any of this — the
-    // whole point of a hold is that it only engages when sticky or price is
-    // on, which is the production default this describe turns back on.
+  describe("turning a tier off stops using it once it is already running", () => {
+    // The price checks, the window guard and a failed answer all read what is
+    // running as safe to stay on; none of them may when it is turned off.
     const startedOnFable = async (over: Record<string, string | undefined> = {}) => {
-      // JEV_ROUTER_STICKY: undefined overrides load()'s test default of
-      // sticky off, back to the real default of on.
-      const kit = await started({ JEV_ROUTER_STICKY: undefined, ...over });
-      kit.setTier("fable", 0.95, 3);
+      const kit = await started(over);
+      kit.setTier("fable", "xhigh");
       await turn(kit.hooks, kit.$, "pre");
       await run(kit.hooks, kit.$, "tiers off fable");
       return kit;
     };
 
-    test("a confident switch to another tier goes through, at a large context", async () => {
+    test("a switch to another tier goes through, at a large context", async () => {
       const { hooks, $, setTier, setContext } = await startedOnFable();
       setContext(200_000);
-      setTier("opus", 0.98, 2);
+      setTier("opus");
       const t = await turn(hooks, $, "tf-h1a");
       assert.notEqual(t.sent.model, "claude-fable-5-2", "fable is off; it must not be held to");
       assert.equal(t.sent.model, "claude-opus-5-6");
     });
 
-    test("a confident switch to another tier goes through, at a small context", async () => {
+    test("a switch to another tier goes through, at a small context", async () => {
       const { hooks, $, setTier, setContext } = await startedOnFable();
       setContext(5_000);
-      setTier("opus", 0.98, 2);
+      setTier("opus");
       const t = await turn(hooks, $, "tf-h1b");
       assert.notEqual(t.sent.model, "claude-fable-5-2");
       assert.equal(t.sent.model, "claude-opus-5-6");
@@ -1917,7 +1400,7 @@ describe("register: the tiers subcommand", () => {
       // the session model for no reason, when sonnet already fits.
       const { hooks, $, setTier, setContext } = await startedOnFable();
       setContext(250_000);
-      setTier("haiku", 0.99, 0);
+      setTier("haiku", "low");
       const t = await turn(hooks, $, "tf-h1c");
       assert.notEqual(t.sent.model, "claude-fable-5-2");
       assert.equal(t.sent.model, "claude-sonnet-5-6");
@@ -1944,7 +1427,7 @@ describe("register: the tiers subcommand", () => {
       assert.doesNotMatch(text, /fable/i, "not carried over to the excluded tier");
     });
 
-    test("a Jev failure does not stay on the excluded tier", async () => {
+    test("a failed answer does not stay on the excluded tier", async () => {
       const { hooks, $, fail } = await startedOnFable();
       fail();
       const t = await turn(hooks, $, "tf-h1e");
@@ -1952,40 +1435,23 @@ describe("register: the tiers subcommand", () => {
       assert.doesNotMatch(t.text, /kept fable/);
     });
 
-    test("a task notification is still asked to Jev when its reply's tier has since been excluded", async () => {
-      // softNotify continues the reply's route without asking Jev — right,
-      // when there is a route left to continue. Checking continueFrom !==
-      // null without also checking its tier was still offered meant the
-      // classify call was skipped here too, and continuationOf's own check
-      // then fell back to unrouted with no Jev answer to route from at all.
-      const { hooks, $, setTier, fetches } = await startedOnFable();
-      const asked = fetches();
-      const xml = '<task-notification><task-id>abc</task-id><summary>Agent "reviewer" completed</summary></task-notification>';
-      setTier("opus", 0.98, 2);
-      const t = await turn(hooks, $, "tf-l1", xml);
-      assert.equal(fetches(), asked + 1, "Jev was asked, since fable's route is no longer continuable");
-      assert.equal(t.sent.model, "claude-opus-5-6");
-    });
-
-    test("a session-model placeholder on the excluded tier is still priced accurately, not switched at any cost", async () => {
-      // `running` here is never a real routed decision (no turn was ever
-      // routed to opus by this plugin — it is just what the resumed session
-      // reports), so excluding opus must not also blind the price check to
-      // the cache that is genuinely warm there: an unrouted turn would run
-      // on that same cache anyway, so forcing an expensive switch away from
-      // it buys nothing.
-      const { hooks, $, setTier, setContext } = await started({ JEV_ROUTER_STICKY: undefined });
-      setContext(150_000);
-      await hooks.get("classic.SessionStart")!(
-        $,
-        { source: "resume", model: "claude-opus-5", context_tokens: 150_000, prompt_cache_likely_expired: false },
-        async (e: unknown) => e,
-      );
-      await run(hooks, $, "tiers off opus");
-      setTier("haiku", 0.99, 0);
-      const t = await turn(hooks, $, "tf-m2");
-      assert.equal(t.sent.model, "claude-opus-5", "stays on the genuinely warm cache; switching would cost far more");
-      assert.match(t.text, /kept opus: haiku costs \$/);
+    test("a warm session model on the excluded tier is not held to, whatever leaving it costs", async () => {
+      // On Pro this is the rule that matters: a session started on Fable
+      // would otherwise stay there for its cache, on paid credits.
+      for (const [env, model] of [
+        [{ JEV_ROUTER_EXCLUDE: "opus" }, "claude-opus-5-6"],
+        [{ JEV_ROUTER_PLAN: "pro" }, "claude-fable-5-2"],
+      ] as const) {
+        const { hooks, $, setTier, setContext } = await started(env, { store: new Map(), id: `sess-${model}` });
+        setContext(150_000);
+        await hooks.get("classic.SessionStart")!(
+          $,
+          { source: "resume", model, context_tokens: 150_000, prompt_cache_likely_expired: false },
+          async (e: unknown) => e,
+        );
+        setTier("haiku", "low");
+        assert.equal((await turn(hooks, $, "tf-m2")).sent.model, "claude-haiku-5-5", model);
+      }
     });
   });
 
@@ -1993,9 +1459,9 @@ describe("register: the tiers subcommand", () => {
     const { hooks, $, setTier } = await started();
     await run(hooks, $, "ceiling high");
     await run(hooks, $, "ceiling medium fable");
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     assert.equal((await turn(hooks, $, "tf3")).sent.effort, "medium");
-    setTier("opus", 0.9, 3);
+    setTier("opus", "xhigh");
     assert.equal((await turn(hooks, $, "tf4")).sent.effort, "high");
     assert.match((await run(hooks, $, "")).text, /ceiling\s+high \(fable: medium\)/);
   });
@@ -2005,59 +1471,31 @@ describe("register: the tiers subcommand", () => {
     const first = await started({}, shared);
     await run(first.hooks, first.$, "tiers off fable");
     const again = await started({}, shared);
-    assert.match((await run(again.hooks, again.$, "")).text, /excluded\s+fable/);
-    again.setTier("fable", 0.95, 3);
+    assert.match((await run(again.hooks, again.$, "")).text, /tiers\s+haiku, sonnet, opus \(off: fable\)/);
+    again.setTier("fable", "xhigh");
     const t = await turn(again.hooks, again.$, "tf5");
-    assert.equal(t.sent.model, undefined, "still off after the reload");
-  });
-
-  test("a snapshot from before this field existed does not wipe JEV_ROUTER_EXCLUDE on reload", async () => {
-    const shared = { store: new Map<string, unknown>(), id: "sess-OLD-SNAP" };
-    const first = await started({}, shared);
-    // Write a turn so a snapshot exists, then strip its excludedTiers field
-    // to simulate one saved before 1.0.2 added it.
-    first.setTier("opus", 0.95, 1);
-    await turn(first.hooks, first.$, "os1");
-    const key = "session:sess-OLD-SNAP";
-    const saved = shared.store.get(key) as Record<string, unknown>;
-    delete saved.excludedTiers;
-    shared.store.set(key, saved);
-    const again = await started({ JEV_ROUTER_EXCLUDE: "fable" }, shared);
-    assert.match((await run(again.hooks, again.$, "")).text, /excluded\s+fable/, "the environment's exclusion still shows");
-    again.setTier("fable", 0.95, 3);
-    const t = await turn(again.hooks, again.$, "os2");
-    assert.equal(t.sent.model, undefined, "still excluded, not silently cleared by the old snapshot");
+    assert.equal(t.sent.model, "claude-opus-5-6", "still off after the reload");
   });
 
   test("JEV_ROUTER_EXCLUDE seeds it, and the command overrides", async () => {
     const { hooks, $, setTier } = await started({ JEV_ROUTER_EXCLUDE: "fable" });
-    setTier("fable", 0.95, 3);
-    assert.equal((await turn(hooks, $, "tf6")).sent.model, undefined);
+    setTier("fable", "xhigh");
+    assert.equal((await turn(hooks, $, "tf6")).sent.model, "claude-opus-5-6");
     await run(hooks, $, "tiers on fable");
     assert.equal((await turn(hooks, $, "tf7")).sent.model, "claude-fable-5-2");
   });
 
-  test("JEV_ROUTER_EXCLUDE naming every tier does not leave excluded and offered disagreeing about which one it was", async () => {
-    // Before this was normalized at the source, `excluded` kept the raw,
-    // fully-excluded set while `offered` (correctly) fell back to the full
-    // ladder; the first /jev tiers command afterward then read that stale
-    // `excluded` as its starting point and inverted the request — turning
-    // the genuinely-last-standing tier off and bringing an already-"on" one
-    // back, exactly the class of bug this describe's other tests fixed for
-    // the runtime command alone.
+  test("JEV_ROUTER_EXCLUDE naming every tier turns none off: a turn has to run somewhere", async () => {
     const { hooks, $, setTier } = await started({ JEV_ROUTER_EXCLUDE: "haiku,sonnet,opus,fable" });
     assert.match((await run(hooks, $, "")).text, /tiers\s+haiku, sonnet, opus, fable/, "the fallback: everything is offered");
-    assert.doesNotMatch((await run(hooks, $, "")).text, /excluded/, "nothing is actually excluded to show");
-    await run(hooks, $, "tiers off haiku");
-    setTier("opus", 0.95, 1);
-    const t = await turn(hooks, $, "tf8");
-    assert.equal(t.sent.model, "claude-opus-5-6", "opus (and every other non-haiku tier) is still genuinely offered");
+    setTier("opus", "medium");
+    assert.equal((await turn(hooks, $, "tf8")).sent.model, "claude-opus-5-6");
   });
 });
 
 describe("register: a conversation's first request", () => {
   const started = async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return kit;
   };
@@ -2093,32 +1531,29 @@ describe("register: a conversation's first request", () => {
   test("fable at medium is sent as high before the engine has a response, and the line says so", async () => {
     const { hooks, $, setTier, setContext } = await started();
     setContext(null);
-    setTier("fable", 0.9, 1);
+    setTier("fable", "medium");
     const first = await turn(hooks, $, "f1");
     assert.equal(first.sent.effort, "high");
-    assert.match(first.text, /fable · high · Jev 90% · 1st request runs medium as high · \d+ms/);
+    assert.match(first.text, /fable · high · score 3\.00 code · mobius-1 · 1st request runs medium as high · \d+ms/);
     const status = await hooks.get('command.run:{"command":"jev"}')!($, { args: "" });
-    assert.match(status.text, /fable·high  Jev 90%; 1st request runs medium as high/);
+    assert.match(status.text, /fable·high  score 3\.00 code · mobius-1; 1st request runs medium as high/);
   });
 
-  test("the turn after starts from the medium Jev asked for", async () => {
-    const { hooks, $, setTier, setContext, fetches } = await started();
+  test("the turn after starts from the medium the router asked for", async () => {
+    const { hooks, $, setTier, setContext, asked } = await started();
     setContext(null);
-    setTier("fable", 0.9, 1);
+    setTier("fable", "medium");
     await turn(hooks, $, "f2");
     setContext(50_000);
-    const asked = fetches();
     const second = await turn(hooks, $, "f3", "go ahead");
-    assert.equal(second.sent.effort, "medium", "the continuation carries Jev's ask");
-    assert.equal(fetches(), asked);
-    setTier("fable", 0.9, 1);
-    assert.equal((await turn(hooks, $, "f3b")).sent.effort, "medium");
+    assert.equal(asked().at(-1)!.body.previous_effort, "medium", "what was asked, not what the first request ran");
+    assert.equal(second.sent.effort, "medium");
   });
 
   test("a resumed session reports its context, so its first routed turn is not a first request", async () => {
     const { hooks, $, setTier, setContext } = await started();
     setContext(20_000);
-    setTier("fable", 0.9, 1);
+    setTier("fable", "medium");
     const t = await turn(hooks, $, "f4");
     assert.equal(t.sent.effort, "medium");
     assert.match(t.text, /fable · medium/);
@@ -2127,7 +1562,7 @@ describe("register: a conversation's first request", () => {
   test("a compaction does not make the next request a first one (measured: medium runs as medium there)", async () => {
     const { hooks, $, setTier, setContext } = await started();
     setContext(50_000);
-    setTier("fable", 0.9, 1);
+    setTier("fable", "medium");
     assert.equal((await turn(hooks, $, "f5")).sent.effort, "medium");
     await hooks.get("session.compact")!($, { trigger: "auto" }, async (e: unknown) => e);
     setContext(null);
@@ -2137,7 +1572,7 @@ describe("register: a conversation's first request", () => {
   test("/clear starts a conversation whose first request is a first one again", async () => {
     const { hooks, $, setTier, setContext } = await started();
     setContext(50_000);
-    setTier("fable", 0.9, 1);
+    setTier("fable", "medium");
     assert.equal((await turn(hooks, $, "f7")).sent.effort, "medium");
     await hooks.get("classic.SessionStart")!($, { source: "clear" }, async (e: unknown) => e);
     setContext(null);
@@ -2146,22 +1581,22 @@ describe("register: a conversation's first request", () => {
 
   test("the first-request fact survives a reload", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-FIRST" };
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "0" };
+    const env = {};
     const before = load(env, shared);
     await before.hooks.get("session.start")!(before.$, {}, async (e: unknown) => e);
     before.setContext(null);
-    before.setTier("fable", 0.9, 1);
+    before.setTier("fable", "medium");
     assert.equal((await turn(before.hooks, before.$, "r1", "plan it")).sent.effort, "high");
     const after = load(env, shared);
     await after.hooks.get("session.start")!(after.$, {}, async (e: unknown) => e);
     after.setContext(null);
-    after.setTier("fable", 0.9, 1);
+    after.setTier("fable", "medium");
     assert.equal((await turn(after.hooks, after.$, "r2", "and more")).sent.effort, "medium");
   });
 
   test("a fable subagent's first step is sent as high, its later steps as asked", async () => {
     const { hooks, $, setTier } = await started();
-    setTier("fable", 0.9, 1);
+    setTier("fable", "medium");
     const spawn = await hooks.get("agent.spawn")!(
       $,
       { prompt: "plan it", description: "plan it", subagentType: "Plan", fork: false },
@@ -2189,7 +1624,7 @@ describe("register: a conversation's first request", () => {
 
 describe("register: one summary per reply", () => {
   const started = async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return kit;
   };
@@ -2288,12 +1723,12 @@ describe("register: one summary per reply", () => {
     assert.doesNotMatch(mid, /% cached\)/);
   });
 
-  test("the engine's nudge continues the last decision without asking Jev, and writes nothing", async () => {
+  test("the engine's nudge continues the last decision without asking the router, and writes nothing", async () => {
     const { hooks, $, setTier, fetches } = await started();
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "n1", "plan the migration");
     const asked = fetches();
-    setTier("haiku", 1, 0);
+    setTier("haiku", "low");
     let sent: { model?: string; effort?: string } = {};
     await hooks.get("turn.start")!(
       $,
@@ -2309,7 +1744,7 @@ describe("register: one summary per reply", () => {
         return answeredBy(e.model);
       }),
     );
-    assert.equal(fetches(), asked, "Jev is not asked about the nudge");
+    assert.equal(fetches(), asked, "the router is not asked about the nudge");
     assert.equal(sent.model, "claude-fable-5-2", "continues on the last decision");
     assert.equal(sent.effort, "xhigh");
     assert.equal(
@@ -2321,7 +1756,7 @@ describe("register: one summary per reply", () => {
     assert.match(status.text, /\[continuing\]/);
   });
 
-  test("a nudge with nothing to continue leaves the session model alone, and Jev unasked", async () => {
+  test("a nudge with nothing to continue leaves the session model alone, and the router unasked", async () => {
     const { hooks, $, fetches } = await started();
     const nudged = await turn(hooks, $, "n3", "The user hasn't heard from you in a while — say what you're doing.");
     assert.equal(fetches(), 0);
@@ -2331,7 +1766,7 @@ describe("register: one summary per reply", () => {
   test("a nudge inside a reply that is still open is counted in its summary", async () => {
     const { hooks, $, setTier, setAgentStatus } = await started();
     setAgentStatus("running");
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     await hooks.get("turn.start")!($, { text: "review everything", turnId: "o1" }, async (e: unknown) => e);
     await spawn(hooks, $);
     await collect(hooks.get("turn.step")!($, { turnId: "o1", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
@@ -2344,7 +1779,7 @@ describe("register: one summary per reply", () => {
 
 describe("register: a session that was already running", () => {
   const started = async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return kit;
   };
@@ -2371,7 +1806,7 @@ describe("register: a session that was already running", () => {
       { source: "resume", model: "claude-opus-5", context_tokens: 150_000, prompt_cache_likely_expired: false },
       async (e: unknown) => e,
     );
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "s1", "what is 2+2");
     assert.equal(t.sent.model, "claude-opus-5", "stays on the model with the warm cache");
     assert.match(t.text, /kept opus: haiku costs \$/);
@@ -2385,7 +1820,7 @@ describe("register: a session that was already running", () => {
       { source: "resume", model: "claude-opus-5", context_tokens: 200_000, prompt_cache_likely_expired: false },
       async (e: unknown) => e,
     );
-    setTier("opus", 0.99, 1);
+    setTier("opus", "medium");
     const t = await turn(hooks, $, "s2");
     assert.equal(t.sent.model, "claude-opus-5");
     assert.match(t.text, /kept claude-opus-5: claude-opus-5-6 costs \$/);
@@ -2401,7 +1836,7 @@ describe("register: a session that was already running", () => {
       { source: "resume", model: "claude-opus-5", context_tokens: 200_000, prompt_cache_likely_expired: true },
       async (e: unknown) => e,
     );
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     // The session is still running on what the event names, with its cache
     // cold: staying is priced as a write too. At 200k haiku does not fit
     // anyway, so the turn stays on what is running.
@@ -2411,14 +1846,14 @@ describe("register: a session that was already running", () => {
   });
 
   test("/jev on after a stretch off prices the first routed turn against the session model", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" });
+    const kit = load();
     kit.setSessionModel("claude-opus-5");
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     const { hooks, $, setTier, setContext } = kit;
     await run(hooks, $, "off");
     setContext(150_000);
     await run(hooks, $, "on");
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "s4", "what is 2+2");
     assert.equal(t.sent.model, "claude-opus-5");
     assert.match(t.text, /kept opus: haiku costs/);
@@ -2426,7 +1861,7 @@ describe("register: a session that was already running", () => {
 
   test("/model mid-session moves what the next routed turn is priced against", async () => {
     const { hooks, $, setTier, setContext, setSessionModel } = await started();
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "m1", "plan it");
     // The engine's session model moves with /model, as the switch reports.
     setSessionModel("claude-sonnet-5");
@@ -2436,7 +1871,7 @@ describe("register: a session that was already running", () => {
       async (e: unknown) => e,
     );
     setContext(150_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "m2", "what is 2+2");
     assert.equal(t.sent.model, "claude-sonnet-5", "the new session model's cache is what is warm");
     assert.match((await run(hooks, $, "")).text, /session\s+claude-sonnet-5, still on it/);
@@ -2444,22 +1879,21 @@ describe("register: a session that was already running", () => {
 
   test("/clear forgets what was running", async () => {
     const { hooks, $, setTier, setContext } = await started();
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "s5", "plan it");
     await hooks.get("classic.SessionStart")!($, { source: "clear" }, async (e: unknown) => e);
     setContext(null);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "s6", "2+2");
     assert.equal(t.sent.model, "claude-haiku-5-5", "nothing to hold to");
   });
 
-  test("a 300k turn is never sent to haiku, even with sticky off and a named tier", async () => {
+  test("a 300k turn is never sent to haiku, even when the prompt names it", async () => {
     const { hooks, $, setTier, setContext } = await started();
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "w1", "plan it");
-    await run(hooks, $, "sticky off");
     setContext(300_000);
-    setTier("haiku", 1, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "w2", "what is 2+2");
     assert.equal(t.sent.model, "claude-fable-5-2");
     assert.match(t.text, /kept fable: too long for haiku \(300k\)/);
@@ -2468,12 +1902,12 @@ describe("register: a session that was already running", () => {
   });
 
   test("a [1m] session model is the ladder's model, spelled the engine's way", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" });
+    const kit = load();
     kit.setSessionModel("claude-opus-5-6[1m]");
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     const { hooks, $, setTier, setContext } = kit;
     setContext(200_000);
-    setTier("opus", 0.95, 1);
+    setTier("opus", "medium");
     const t = await turn(hooks, $, "m3");
     assert.equal(t.sent.model, "claude-opus-5-6[1m]", "nothing changes under the loop");
     assert.doesNotMatch(t.text, /kept/);
@@ -2492,7 +1926,7 @@ describe("register: a session that was already running", () => {
 
 describe("register: a reload of the module", () => {
   const boot = async (shared: { store: Map<string, unknown>; id: string }) => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const kit = load(undefined, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return kit;
   };
@@ -2514,7 +1948,7 @@ describe("register: a reload of the module", () => {
   test("history, spend and the held tier survive a reload", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-A" };
     const before = await boot(shared);
-    before.setTier("fable", 0.95, 3);
+    before.setTier("fable", "xhigh");
     await turn(before.hooks, before.$, "a1");
     const spentBefore = (await run(before.hooks, before.$, "")).text.match(/spent\s+(\$[\d.]+)/)?.[1];
     assert.ok(spentBefore);
@@ -2522,27 +1956,25 @@ describe("register: a reload of the module", () => {
     // The module is reloaded: a new register, the same store and session.
     // session.start does not fire again on a reload, so the next hook restores.
     await new Promise((r) => setTimeout(r, 5));
-    const after = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const after = load(undefined, shared);
     const status = (await run(after.hooks, after.$, "")).text;
     assert.match(status, /fable·xhigh .* plan it/, "the history is back");
     assert.match(status, new RegExp(`spent\\s+\\${spentBefore}`), "and the spend");
     after.setContext(150_000);
-    after.setTier("haiku", 0.99, 0);
+    after.setTier("haiku", "low");
     const t = await turn(after.hooks, after.$, "a2", "what is 2+2");
     assert.equal(t.sent.model, "claude-fable-5-2", "held to the tier that is warm, not reset");
     assert.match(t.text, /kept fable: haiku costs/);
   });
 
-  test("/jev sticky and /jev ceiling survive a reload", async () => {
+  test("/jev ceiling and /jev quiet survive a reload", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-B" };
     const before = await boot(shared);
-    await run(before.hooks, before.$, "sticky 0.6");
     await run(before.hooks, before.$, "ceiling medium fable");
     await run(before.hooks, before.$, "quiet");
     await new Promise((r) => setTimeout(r, 5));
-    const after = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const after = load(undefined, shared);
     const status = (await run(after.hooks, after.$, "")).text;
-    assert.match(status, /switch needs 60%/);
     assert.match(status, /ceiling\s+xhigh \(fable: medium\)/);
     assert.match(status, /announce\s+off/);
   });
@@ -2550,7 +1982,7 @@ describe("register: a reload of the module", () => {
   test("another session's snapshot is not restored", async () => {
     const store = new Map<string, unknown>();
     const before = await boot({ store, id: "sess-C" });
-    before.setTier("fable", 0.95, 3);
+    before.setTier("fable", "xhigh");
     await turn(before.hooks, before.$, "c1");
     const other = await boot({ store, id: "sess-D" });
     assert.match((await run(other.hooks, other.$, "")).text, /No turns yet/);
@@ -2560,7 +1992,7 @@ describe("register: a reload of the module", () => {
     const store = new Map<string, unknown>([["session:sess-E", { v: 999, junk: true }]]);
     const kit = await boot({ store, id: "sess-E" });
     assert.match((await run(kit.hooks, kit.$, "")).text, /No turns yet/);
-    kit.setTier("opus", 0.9, 1);
+    kit.setTier("opus", "medium");
     assert.equal((await turn(kit.hooks, kit.$, "e1")).sent.model, "claude-opus-5-6");
   });
 
@@ -2570,14 +2002,14 @@ describe("register: a reload of the module", () => {
     (kit.$ as { store: { set: unknown } }).store.set = async () => {
       throw new Error("store over 4 MiB");
     };
-    kit.setTier("opus", 0.9, 1);
+    kit.setTier("opus", "medium");
     assert.equal((await turn(kit.hooks, kit.$, "f1")).sent.model, "claude-opus-5-6");
   });
 
   test("a reload in the middle of a turn keeps the rest of that turn routed, with one line", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-M" };
     const before = await boot(shared);
-    before.setTier("fable", 0.95, 3);
+    before.setTier("fable", "xhigh");
     await before.hooks.get("turn.start")!(before.$, { text: "plan it", turnId: "m1" }, async (e: unknown) => e);
     const first = await collect(
       before.hooks.get("turn.step")!(before.$, { turnId: "m1", index: 0 }, (e: { model: string }) =>
@@ -2587,7 +2019,7 @@ describe("register: a reload of the module", () => {
     assert.match(first.filter((c) => c.kind === "text").map((c) => c.text).join(""), /✳️/);
 
     await new Promise((r) => setTimeout(r, 5));
-    const after = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const after = load(undefined, shared);
     let sent: { model?: string; effort?: string } = {};
     const rest = await collect(
       after.hooks.get("turn.step")!(after.$, { turnId: "m1", index: 1 }, (e: { model: string; effort: string }) => {
@@ -2604,7 +2036,7 @@ describe("register: a reload of the module", () => {
   test("a reload mid-agent does not treat the agent's next request as its first", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-N" };
     const before = await boot(shared);
-    before.setTier("fable", 0.9, 1);
+    before.setTier("fable", "medium");
     await before.hooks.get("agent.spawn")!(
       before.$,
       { prompt: "plan it", description: "plan it", subagentType: "Plan", fork: false },
@@ -2622,8 +2054,8 @@ describe("register: a reload of the module", () => {
     };
     assert.equal(await step(before, "x1"), "high", "first request: medium runs as high");
     await new Promise((r) => setTimeout(r, 5));
-    const after = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
-    assert.equal(await step(after, "x2"), "medium", "after the reload, Jev's ask");
+    const after = load(undefined, shared);
+    assert.equal(await step(after, "x2"), "medium", "after the reload, the router's ask");
   });
 
   test("only the last twenty sessions are kept", async () => {
@@ -2631,7 +2063,7 @@ describe("register: a reload of the module", () => {
     for (let i = 0; i < 25; i++) store.set(`session:old-${i}`, { v: 1 });
     store.set("unrelated", 1);
     const kit = await boot({ store, id: "sess-G" });
-    kit.setTier("opus", 0.9, 1);
+    kit.setTier("opus", "medium");
     await turn(kit.hooks, kit.$, "g1");
     const sessions = [...store.keys()].filter((k) => k.startsWith("session:"));
     assert.equal(sessions.length, 20);
@@ -2647,7 +2079,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     env: Record<string, string | undefined> = {},
     shared = { store: new Map<string, unknown>(), id: "sess-R" },
   ) => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1", ...env }, shared);
+    const kit = load({ ...env }, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return { ...kit, shared };
   };
@@ -2671,22 +2103,22 @@ describe("register: audit regressions (2026-09-23)", () => {
   test("a hold never keeps a turn on a tier it no longer fits", async () => {
     const { hooks, $, setTier, setContext } = await boot();
     setContext(1_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     assert.equal((await turn(hooks, $, "w1", "2+2")).sent.model, "claude-haiku-5-5");
     setContext(190_000);
-    setTier("opus", 0.6, 2);
+    setTier("opus");
     const t = await turn(hooks, $, "w2", "now implement it");
     assert.equal(t.sent.model, "claude-sonnet-5-6", "haiku takes 200k; the doubt about opus still stands, so only one step up");
     assert.match(t.text, /haiku too long, moved up only to sonnet/);
   });
 
-  test("haiku outgrown with Jev still on haiku steps up instead of running unrouted", async () => {
+  test("haiku outgrown with the router still on haiku steps up instead of running unrouted", async () => {
     const { hooks, $, setTier, setContext } = await boot();
     setContext(1_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     await turn(hooks, $, "hh1", "2+2");
     setContext(190_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "hh2", "3+3");
     assert.equal(t.sent.model, "claude-sonnet-5-6");
     assert.match(t.text, /haiku too long, moved up only to sonnet/);
@@ -2695,20 +2127,20 @@ describe("register: audit regressions (2026-09-23)", () => {
   test("a go-ahead that outgrows haiku never steps into an excluded tier", async () => {
     const { hooks, $, setTier, setContext } = await boot({ JEV_ROUTER_EXCLUDE: "sonnet" });
     setContext(1_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     await turn(hooks, $, "ex1", "2+2");
     setContext(190_000);
     const t = await turn(hooks, $, "ex2", "yes");
     assert.equal(t.sent.model, "claude-opus-5-6", "sonnet is excluded, so the next offered tier");
   });
 
-  test("the step-up line names Jev's pick only when it differs, and keeps a named tier as your pick", async () => {
+  test("the step-up line names the router's pick only when it differs, and keeps a named tier as your pick", async () => {
     const { hooks, $, setTier, setContext } = await boot();
     setContext(1_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     await turn(hooks, $, "lb1", "2+2");
     setContext(190_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const same = await turn(hooks, $, "lb2", "3+3");
     assert.match(same.text, /haiku too long, moved up only to sonnet/);
     assert.doesNotMatch(same.text, /Jev wanted haiku/);
@@ -2721,39 +2153,25 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a resume into another session starts from that session's own state", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-FIRST-CONV" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const kit = load(undefined, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.setContext(1_000);
-    kit.setTier("haiku", 0.99, 0);
+    kit.setTier("haiku", "low");
     await turn(kit.hooks, kit.$, "rs1", "2+2");
     // /resume another conversation: opus, 300k, cache warm.
     shared.id = "sess-OTHER-CONV";
     kit.setSessionModel("claude-opus-5-6");
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-6", context_tokens: 300_000 }, async (e: unknown) => e);
     kit.setContext(300_000);
-    kit.setTier("haiku", 0.99, 0);
+    kit.setTier("haiku", "low");
     const t = await turn(kit.hooks, kit.$, "rs2", "3+3");
     assert.equal(t.sent.model, "claude-opus-5-6", "the resumed conversation's warm opus, not a stale haiku step-up");
     assert.doesNotMatch((await run(kit.hooks, kit.$, "")).text, /2\+2/, "the other session's history did not carry over");
   });
 
-  test("a turn held on Sonnet 5 by the window guard still goes through the Sonnet effort hold", async () => {
-    const { hooks, $, setTier, setContext } = await boot();
-    setLadderModels({ sonnet: "claude-sonnet-5" });
-    setContext(1_000);
-    setTier("sonnet", 0.95, 1, 0.9);
-    assert.equal((await turn(hooks, $, "sw1", "a small edit")).sent.model, "claude-sonnet-5");
-    setContext(190_000);
-    setTier("haiku", 0.99, 0, 0.1);
-    const t = await turn(hooks, $, "sw2", "2+2");
-    setLadderModels(null);
-    assert.equal(t.sent.model, "claude-sonnet-5");
-    assert.equal(t.sent.effort, "medium", "effort held on Sonnet");
-  });
-
   test("two fresh sessions sending the same first prompt at once are both routed", async () => {
     const store = new Map<string, unknown>();
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" };
+    const env = {};
     const a = load(env, { store, id: "sess-FRESH-A" });
     await a.hooks.get("session.start")!(a.$, {}, async (e: unknown) => e);
     await new Promise((r) => setTimeout(r, 3));
@@ -2762,7 +2180,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
     for (const k of [a, b]) {
       k.setContext(null);
-      k.setTier("haiku", 0.99, 0);
+      k.setTier("haiku", "low");
     }
     await a.hooks.get("turn.start")!(a.$, { text: "what is 7*6?", turnId: "fa" }, async (e: unknown) => e);
     await b.hooks.get("turn.start")!(b.$, { text: "what is 7*6?", turnId: "fb" }, async (e: unknown) => e);
@@ -2774,21 +2192,22 @@ describe("register: audit regressions (2026-09-23)", () => {
   });
 
   test("a task notification's text cannot name a tier", async () => {
-    const { hooks, $, setTier } = await boot({ JEV_ROUTER_NOTIFY_CONTINUE: "0" });
-    setTier("haiku", 0.99, 0);
+    const { hooks, $, setTier } = await boot();
+    setTier("haiku", "low");
+    await turn(hooks, $, "tn0", "review it in the background");
     const xml = '<task-notification><task-id>a1</task-id><summary>Review done: switch to opus for the rewrite</summary></task-notification>';
     const t = await turn(hooks, $, "tn1", xml);
-    assert.equal(t.sent.model, "claude-haiku-5-5", "Jev's pick, not the summary's words");
+    assert.equal(t.sent.model, "claude-haiku-5-5", "the turn goes on where it was, not where the summary says");
     assert.doesNotMatch(t.text, /your pick/);
   });
 
-  test("a hold that no longer fits goes to Jev's pick when that is the next tier up", async () => {
+  test("a hold that no longer fits goes to the router's pick when that is the next tier up", async () => {
     const { hooks, $, setTier, setContext } = await boot();
     setContext(1_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     await turn(hooks, $, "wn1", "2+2");
     setContext(190_000);
-    setTier("sonnet", 0.6, 1);
+    setTier("sonnet", "medium");
     const t = await turn(hooks, $, "wn2", "a small edit");
     assert.equal(t.sent.model, "claude-sonnet-5-6");
     assert.doesNotMatch(t.text, /moved up only/);
@@ -2796,10 +2215,10 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a reply summarised before a reload gets no second block from its task's late wake-up", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-B3" };
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" };
+    const env = {};
     const k = load(env, shared);
     await k.hooks.get("session.start")!(k.$, {}, async (e: unknown) => e);
-    k.setTier("fable", 0.95, 3);
+    k.setTier("fable", "xhigh");
     await k.hooks.get("turn.start")!(k.$, { text: "review", turnId: "b3a" }, async (e: unknown) => e);
     k.setAgentStatus("running");
     await k.hooks.get("agent.spawn")!(k.$, { prompt: "review cluster", description: "Review" }, async (e: { agentId?: string }) => ({ ...e, agentId: "agent-1" }));
@@ -2809,7 +2228,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
     const k2 = load(env, shared);
     await k2.hooks.get("session.start")!(k2.$, {}, async (e: unknown) => e);
-    k2.setTier("fable", 0.95, 3);
+    k2.setTier("fable", "xhigh");
     const xml = '<task-notification><task-id>agent-1</task-id><summary>Agent "Review" completed</summary></task-notification>';
     const woke = await turn(k2.hooks, k2.$, "b3b", xml);
     assert.equal((first + woke.text).match(/% cached\)/g)?.length, 1);
@@ -2821,9 +2240,9 @@ describe("register: audit regressions (2026-09-23)", () => {
     shared.store.delete("session:filler-0");
     shared.store.set("session:sess-OLDEST", { v: 1 });
     for (let i = 0; i < 25; i++) shared.store.set(`session:filler-${i}`, { v: 1 });
-    const k = load({ AI_GATEWAY_API_KEY: "gw-key" }, { store: new Map([["session:sess-OLDEST", { v: 1 }], ...[...shared.store.entries()].filter(([key]) => key !== "session:sess-OLDEST")]), id: "sess-OLDEST" });
+    const k = load(undefined, { store: new Map([["session:sess-OLDEST", { v: 1 }], ...[...shared.store.entries()].filter(([key]) => key !== "session:sess-OLDEST")]), id: "sess-OLDEST" });
     await k.hooks.get("session.start")!(k.$, {}, async (e: unknown) => e);
-    k.setTier("opus", 0.95, 1);
+    k.setTier("opus", "medium");
     await turn(k.hooks, k.$, "ev1", "implement it");
     const keys = [...(await k.$.store.keys())].filter((key) => key.startsWith("session:"));
     assert.equal(keys.at(-1), "session:sess-OLDEST", "moved to the end on its first save");
@@ -2831,7 +2250,7 @@ describe("register: audit regressions (2026-09-23)", () => {
   });
 
   test("a turn claim another process overwrote between the read and the write is ceded", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, { store: new Map(), id: "sess-RACE" });
+    const kit = load(undefined, { store: new Map(), id: "sess-RACE" });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     const set = kit.$.store.set;
     kit.$.store.set = async (k: string, v: unknown) => {
@@ -2839,7 +2258,7 @@ describe("register: audit regressions (2026-09-23)", () => {
       // Another process, loaded later, claims the same turn right after.
       if (k.startsWith("turn:")) await set(k, { birth: Date.now() + 1e6, at: Date.now() });
     };
-    kit.setTier("opus", 0.95, 1);
+    kit.setTier("opus", "medium");
     const t = await turn(kit.hooks, kit.$, "race1", "implement it");
     assert.equal(t.sent.model, undefined, "left to the other process");
     assert.doesNotMatch(t.text, /✳️/);
@@ -2847,13 +2266,13 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a snapshot that cannot be rewritten is put back, not lost", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-KEEP" };
-    const first = load({ AI_GATEWAY_API_KEY: "gw-key" }, shared);
+    const first = load(undefined, shared);
     await first.hooks.get("session.start")!(first.$, {}, async (e: unknown) => e);
-    first.setTier("opus", 0.95, 1);
+    first.setTier("opus", "medium");
     await turn(first.hooks, first.$, "k1", "implement the parser");
     const saved = JSON.stringify(shared.store.get("session:sess-KEEP"));
     (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
-    const again = load({ AI_GATEWAY_API_KEY: "gw-key" }, shared);
+    const again = load(undefined, shared);
     const set = again.$.store.set;
     // The grown snapshot no longer fits; the old one still does.
     again.$.store.set = async (k: string, v: unknown) => {
@@ -2862,29 +2281,24 @@ describe("register: audit regressions (2026-09-23)", () => {
       return set(k, v);
     };
     await again.hooks.get("session.start")!(again.$, {}, async (e: unknown) => e);
-    again.setTier("opus", 0.95, 1);
+    again.setTier("opus", "medium");
     await turn(again.hooks, again.$, "k2", "and the tests");
     assert.ok(shared.store.has("session:sess-KEEP"), "still there");
     assert.match(JSON.stringify(shared.store.get("session:sess-KEEP")), /implement the parser/);
     void saved;
   });
 
-  test("an unknown /jev argument lists price and compact among the commands", async () => {
+  test("an unknown /jev argument lists the commands", async () => {
     const { hooks, $ } = await boot();
     const text = (await run(hooks, $, "prices")).text;
     assert.match(text, /price \[on\|off\]/);
-    assert.match(text, /compact \[on\|off\]/);
-  });
-
-  test("the /jev compact reply carries no second prefix", async () => {
-    const { hooks, $ } = await boot();
-    assert.match((await run(hooks, $, "compact")).text, /^compaction by Jev on/);
+    assert.match(text, /tiers \[on\|off <tier>\]/);
   });
 
   test("a go-ahead does not continue onto a tier the turn no longer fits", async () => {
     const { hooks, $, setTier, setContext } = await boot();
     setContext(1_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     assert.equal((await turn(hooks, $, "g1", "2+2")).sent.model, "claude-haiku-5-5");
     setContext(190_000);
     const t = await turn(hooks, $, "g2", "yes");
@@ -2894,7 +2308,7 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a compaction in the middle of a turn keeps that turn routed and summarised", async () => {
     const { hooks, $, setTier } = await boot();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await hooks.get("turn.start")!($, { text: "plan it", turnId: "c1" }, async (e: unknown) => e);
     await collect(hooks.get("turn.step")!($, { turnId: "c1", index: 0 }, (e: { model: string }) => answeredBy(e.model, "tool_use")));
     await hooks.get("session.compact")!($, { trigger: "auto" }, async (e: unknown) => e);
@@ -2911,18 +2325,18 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a subagent's compaction leaves the main loop alone", async () => {
     const { hooks, $, setTier, setContext } = await boot();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "s1");
     await hooks.get("session.compact")!($, { trigger: "auto", agentId: "agent-1" }, async (e: unknown) => e);
     setContext(150_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "s2", "2+2");
     assert.equal(t.sent.model, "claude-fable-5-2", "still held to what is warm");
   });
 
   test("/clear saves under the new session's id, leaving the old one's intact", async () => {
     const { hooks, $, setTier, shared } = await boot();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "k1");
     // Its content, not when it was written: /clear saves the old session as
     // it stands before leaving it.
@@ -2930,7 +2344,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     const before = content();
     shared.id = "sess-R2";
     await hooks.get("classic.SessionStart")!($, { source: "clear" }, async (e: unknown) => e);
-    setTier("opus", 0.9, 1);
+    setTier("opus", "medium");
     await turn(hooks, $, "k2", "something new");
     assert.equal(content(), before);
     assert.ok(shared.store.has("session:sess-R2"));
@@ -2938,13 +2352,13 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("/clear works whenever the engine rotates the id: after the event too", async () => {
     const { hooks, $, setTier, shared } = await boot();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "l1");
     const content = () => JSON.stringify({ ...(shared.store.get("session:sess-R") as object), savedAt: 0 });
     const before = content();
     await hooks.get("classic.SessionStart")!($, { source: "clear" }, async (e: unknown) => e);
     shared.id = "sess-R3";
-    setTier("opus", 0.9, 1);
+    setTier("opus", "medium");
     await turn(hooks, $, "l2", "something new");
     assert.equal(content(), before);
     assert.ok(shared.store.has("session:sess-R3"));
@@ -2952,25 +2366,25 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a /clear whose id never rotates is not undone by restoring the old state", async () => {
     const { hooks, $, setTier } = await boot();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "u1", "plan the old thing");
     await hooks.get("classic.SessionStart")!($, { source: "clear" }, async (e: unknown) => e);
     const status = (await run(hooks, $, "")).text;
     assert.match(status, /No turns yet/);
   });
 
-  test("a copy that loads claims at once: the old one asks Jev no more, even on the next turn", async () => {
+  test("a copy that loads claims at once: the old one asks the router no more, even on the next turn", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-CL" };
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" };
+    const env = {};
     const old = load(env, shared);
     await old.hooks.get("session.start")!(old.$, {}, async (e: unknown) => e);
-    old.setTier("opus", 0.9, 1);
+    old.setTier("opus", "medium");
     await turn(old.hooks, old.$, "c0", "implement it");
     await new Promise((r) => setTimeout(r, 5));
     const fresh = load(env, shared);
     // The engine sends a reloaded module its own session.start.
     await fresh.hooks.get("session.start")!(fresh.$, {}, async (e: unknown) => e);
-    fresh.setTier("opus", 0.9, 1);
+    fresh.setTier("opus", "medium");
     const asked = old.fetches();
     await old.hooks.get("turn.start")!(old.$, { text: "and tests", turnId: "c1" }, (e: unknown) =>
       fresh.hooks.get("turn.start")!(fresh.$, e, async (x: unknown) => x),
@@ -2981,7 +2395,7 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("/jev reaches the owner, not an older copy's frozen state", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-CMD" };
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" };
+    const env = {};
     const old = load(env, shared);
     await old.hooks.get("session.start")!(old.$, {}, async (e: unknown) => e);
     await new Promise((r) => setTimeout(r, 5));
@@ -2993,7 +2407,7 @@ describe("register: audit regressions (2026-09-23)", () => {
       );
     await cmd("off");
     // Routing is off in the copy that routes.
-    fresh.setTier("opus", 0.9, 1);
+    fresh.setTier("opus", "medium");
     let sent: { model?: string } = {};
     await fresh.hooks.get("turn.start")!(fresh.$, { text: "x", turnId: "o1" }, async (e: unknown) => e);
     await collect(fresh.hooks.get("turn.step")!(fresh.$, { turnId: "o1", index: 0, model: "m" }, (e: { model: string }) => {
@@ -3008,13 +2422,13 @@ describe("register: audit regressions (2026-09-23)", () => {
     // one saving nowhere. No session id, and no shared runtime marker, so
     // neither ownership check can separate them; the output must dedupe.
     const shared = { store: new Map<string, unknown>(), id: "" };
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" };
+    const env = {};
     const outer = load(env, shared);
     const inner = load(env, shared);
     (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
     for (const k of [outer, inner]) {
       await k.hooks.get("session.start")!(k.$, {}, async (e: unknown) => e);
-      k.setTier("opus", 0.9, 1);
+      k.setTier("opus", "medium");
     }
     await outer.hooks.get("turn.start")!(outer.$, { text: "implement it", turnId: "n1" }, (e: unknown) =>
       inner.hooks.get("turn.start")!(inner.$, e, async (x: unknown) => x),
@@ -3036,20 +2450,20 @@ describe("register: audit regressions (2026-09-23)", () => {
   test("copies reading different session ids in the same process still write one line and one summary, the newest's", async () => {
     // What the desktop app showed 2026-09-23 after resuming a conversation
     // under a new id: a copy still reading the old id routed every turn too,
-    // with its own Jev call, so each reply carried two or three lines. This
+    // with its own the router call, so each reply carried two or three lines. This
     // is the common shape of that bug: a module reload in one process, which
     // `superseded`/`ownsSession` (sharing `globalThis`) resolve regardless of
     // what each copy's turn claim key looks like.
     const store = new Map<string, unknown>();
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" };
+    const env = {};
     const stale = load(env, { store, id: "sess-OLD" });
     await stale.hooks.get("session.start")!(stale.$, {}, async (e: unknown) => e);
     await new Promise((r) => setTimeout(r, 5));
     const fresh = load(env, { store, id: "sess-NEW" });
     await fresh.hooks.get("session.start")!(fresh.$, {}, async (e: unknown) => e);
     // Same runtime: both copies share `globalThis.__jevRouterNewest`.
-    stale.setTier("fable", 0.95, 3);
-    fresh.setTier("opus", 0.95, 1);
+    stale.setTier("fable", "xhigh");
+    fresh.setTier("opus", "medium");
     // `turn.start` calls both, stale first — but `superseded()` catches it
     // there before it ever reaches a turn claim, since it shares
     // `runtime.__jevRouterNewest` with fresh and reads a higher stamp.
@@ -3080,7 +2494,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     // lines in that specific case. The common shape of that original bug is
     // a same-process module reload, covered above and unaffected by this.
     const store = new Map<string, unknown>();
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" };
+    const env = {};
     const a = load(env, { store, id: "sess-COLLIDE-A" });
     await a.hooks.get("session.start")!(a.$, {}, async (e: unknown) => e);
     await new Promise((r) => setTimeout(r, 5));
@@ -3090,8 +2504,8 @@ describe("register: audit regressions (2026-09-23)", () => {
     (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
     a.setContext(50_000);
     b.setContext(50_000);
-    a.setTier("opus", 0.95, 1);
-    b.setTier("opus", 0.95, 1);
+    a.setTier("opus", "medium");
+    b.setTier("opus", "medium");
     const ta = await turn(a.hooks, a.$, "cx1", "implement the parser");
     const tb = await turn(b.hooks, b.$, "cx2", "implement the parser");
     assert.equal(ta.sent.model, "claude-opus-5-6", "session A is routed");
@@ -3103,15 +2517,15 @@ describe("register: audit regressions (2026-09-23)", () => {
   test("a line and summary the model copied into its own text are dropped, leaving the real ones", async () => {
     // Seen 2026-09-23: the model ended a reply with a footer of made-up
     // figures above the real one, which read as a second copy of the plugin.
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, { store: new Map(), id: "sess-IMIT" });
+    const kit = load(undefined, { store: new Map(), id: "sess-IMIT" });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("opus", 0.95, 1);
+    kit.setTier("opus", "medium");
     await kit.hooks.get("turn.start")!(kit.$, { text: "merge and push", turnId: "m1" }, async (e: unknown) => e);
     async function* copying(model: string) {
       yield {
         kind: "text",
         index: 0,
-        text: "> ✳️ opus · medium · Jev 12% · 999ms\n\n---\n\nMerged.\n\n```\nopus-5-6 ✓ medium · Jev 12% · $0.21 · 450k in (99% cached) · 3k out\n```",
+        text: "> ✳️ opus · medium · the router 12% · 999ms\n\n---\n\nMerged.\n\n```\nopus-5-6 ✓ medium · the router 12% · $0.21 · 450k in (99% cached) · 3k out\n```",
         ref: 1,
       };
       yield { kind: "stop", stopReason: "end_turn", usage: usage(model, 1000), ref: 2 };
@@ -3123,20 +2537,20 @@ describe("register: audit regressions (2026-09-23)", () => {
       .join("");
     assert.equal(out.match(/✳️/g)?.length, 1, "one route line");
     assert.equal(out.match(/% cached\)/g)?.length, 1, "one summary");
-    assert.doesNotMatch(out, /\$0\.21|999ms|Jev 12%/, "the copied figures are gone");
+    assert.doesNotMatch(out, /\$0\.21|999ms|the router 12%/, "the copied figures are gone");
     assert.match(out, /Merged\./);
   });
 
   test("copied lines and summaries are removed when the text streams in small pieces", async () => {
     // The engine hands text over a few tokens at a time, so no one piece
     // holds a whole copied line.
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, { store: new Map(), id: "sess-PIECES" });
+    const kit = load(undefined, { store: new Map(), id: "sess-PIECES" });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("opus", 0.95, 1);
+    kit.setTier("opus", "medium");
     await kit.hooks.get("turn.start")!(kit.$, { text: "audit it", turnId: "p1" }, async (e: unknown) => e);
     const reply =
-      "> ✳️ opus · medium · kept opus: Jev 32% on fable, needs 90% · 430ms\n\n---\n\nThe restart came back clean." +
-      "\n\n```\nopus-5-6 ✓ medium · Jev 32% · $0.22 · 773k in (99% cached) · 2k out\n```";
+      "> ✳️ opus · medium · kept opus: the router 32% on fable, needs 90% · 430ms\n\n---\n\nThe restart came back clean." +
+      "\n\n```\nopus-5-6 ✓ medium · the router 32% · $0.22 · 773k in (99% cached) · 2k out\n```";
     async function* pieces(model: string) {
       for (let i = 0; i < reply.length; i += 3) yield { kind: "text", index: 0, text: reply.slice(i, i + 3), ref: 1 + i };
       yield { kind: "stop", stopReason: "end_turn", usage: usage(model, 1000), ref: 9999 };
@@ -3151,16 +2565,16 @@ describe("register: audit regressions (2026-09-23)", () => {
     assert.ok(chunks.filter((c) => c.kind === "text").every((c) => c.ref !== undefined || /% cached\)/.test(c.text)), "pieces keep the engine's refs");
   });
 
-  test("a task notification continues the reply's route without asking Jev, and counts as woken", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, { store: new Map(), id: "sess-NOTIFY" });
+  test("a task notification continues the reply's route without asking the router, and counts as woken", async () => {
+    const kit = load(undefined, { store: new Map(), id: "sess-NOTIFY" });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("fable", 0.95, 3);
+    kit.setTier("fable", "xhigh");
     await turn(kit.hooks, kit.$, "n1", "review the cluster in the background");
     const asked = kit.fetches();
     const xml = '<task-notification><task-id>abc</task-id><summary>Agent "reviewer" completed</summary></task-notification>';
-    kit.setTier("haiku", 0.99, 0);
+    kit.setTier("haiku", "low");
     const t = await turn(kit.hooks, kit.$, "n2", xml);
-    assert.equal(kit.fetches(), asked, "Jev was not asked about the XML");
+    assert.equal(kit.fetches(), asked, "the router was not asked about the XML");
     assert.equal(t.sent.model, "claude-fable-5-2", "the reply's own route continues");
     assert.doesNotMatch(t.text, /✳️/, "no second line under the open reply");
     // A task no summarised reply spawned: its wake-up is a reply of its own.
@@ -3170,9 +2584,9 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a turn still running saves its state at most every few seconds; the end always saves", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-SAVES" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const kit = load(undefined, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("opus", 0.95, 1);
+    kit.setTier("opus", "medium");
     let sets = 0;
     const set = kit.$.store.set;
     kit.$.store.set = async (k: string, v: unknown) => {
@@ -3192,10 +2606,10 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("an upgrade that would cost more than the limit over staying is held, and says so", async () => {
     const { hooks, $, setTier, setContext } = await boot();
-    setTier("opus", 0.95, 2);
+    setTier("opus");
     await turn(hooks, $, "u1", "implement it");
     setContext(250_000);
-    setTier("fable", 0.97, 3);
+    setTier("fable", "xhigh");
     const t = await turn(hooks, $, "u2", "now plan the migration");
     assert.equal(t.sent.model, "claude-opus-5-6", "kept on the warm tier");
     assert.match(t.text, /kept opus: fable costs \$4\.06 vs \$0\.\d+, over the \$1\.00 limit/);
@@ -3203,44 +2617,44 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("an upgrade under the limit goes through; a small context is cheap to move", async () => {
     const { hooks, $, setTier, setContext } = await boot();
-    setTier("opus", 0.95, 2);
+    setTier("opus");
     await turn(hooks, $, "c1", "implement it");
     setContext(20_000);
-    setTier("fable", 0.97, 3);
+    setTier("fable", "xhigh");
     assert.equal((await turn(hooks, $, "c2", "now plan the migration")).sent.model, "claude-fable-5-2");
   });
 
   test("the upgrade limit is set by JEV_ROUTER_UPGRADE_MAX, and a named tier ignores it", async () => {
     const raised = await boot({ JEV_ROUTER_UPGRADE_MAX: "10" });
-    raised.setTier("opus", 0.95, 2);
+    raised.setTier("opus");
     await turn(raised.hooks, raised.$, "r1", "implement it");
     raised.setContext(250_000);
-    raised.setTier("fable", 0.97, 3);
+    raised.setTier("fable", "xhigh");
     assert.equal((await turn(raised.hooks, raised.$, "r2", "now plan the migration")).sent.model, "claude-fable-5-2");
 
     const named = await boot();
-    named.setTier("opus", 0.95, 2);
+    named.setTier("opus");
     await turn(named.hooks, named.$, "n1", "implement it");
     named.setContext(250_000);
     assert.equal((await turn(named.hooks, named.$, "n2", "use fable to plan the migration")).sent.model, "claude-fable-5-2");
   });
 
-  test("a Jev timeout on a fable session keeps fable warm, so nothing is rewritten either way", async () => {
+  test("a the router timeout on a fable session keeps fable warm, so nothing is rewritten either way", async () => {
     const { hooks, $, setTier, setContext, fail } = await boot();
     setContext(20_000);
-    setTier("fable", 0.97, 3);
+    setTier("fable", "xhigh");
     assert.equal((await turn(hooks, $, "w1", "plan the migration")).sent.model, "claude-fable-5-2");
     setContext(250_000);
     fail();
     const failed = await turn(hooks, $, "w2", "2");
     assert.equal(failed.sent.model, "claude-fable-5-2", "no drop to the session model's cold cache");
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "w3", "3");
     assert.equal(t.sent.model, "claude-fable-5-2", "still priced from fable, where the cache is");
     assert.match(t.text, /kept fable: /);
   });
 
-  test("with nothing Jev routed yet, a failure leaves the turn to the session model", async () => {
+  test("with nothing the router routed yet, a failure leaves the turn to the session model", async () => {
     const { hooks, $, fail } = await boot();
     fail();
     const t = await turn(hooks, $, "nf1", "first prompt");
@@ -3252,7 +2666,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     // The turn claim is keyed by text and context, so "yes" in one session
     // does not take the other's "yes".
     const store = new Map<string, unknown>();
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" };
+    const env = {};
     const a = load(env, { store, id: "sess-A" });
     await a.hooks.get("session.start")!(a.$, {}, async (e: unknown) => e);
     await new Promise((r) => setTimeout(r, 3));
@@ -3261,8 +2675,8 @@ describe("register: audit regressions (2026-09-23)", () => {
     (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
     a.setContext(40_000);
     b.setContext(90_000);
-    a.setTier("opus", 0.95, 1);
-    b.setTier("opus", 0.95, 1);
+    a.setTier("opus", "medium");
+    b.setTier("opus", "medium");
     const tb = await turn(b.hooks, b.$, "y1", "implement the parser");
     const ta = await turn(a.hooks, a.$, "y2", "implement the parser");
     assert.equal(tb.sent.model, "claude-opus-5-6");
@@ -3270,34 +2684,16 @@ describe("register: audit regressions (2026-09-23)", () => {
     assert.match(ta.text, /✳️/);
   });
 
-  test("a Sonnet effort hold does not bind to a placeholder effort", async () => {
-    const { hooks, $, setTier, setContext, fail } = await boot({ JEV_ROUTER_CEILING: "xhigh" });
-    setContext(20_000);
-    setTier("sonnet", 0.95, 1, 0.9);
-    await turn(hooks, $, "se1", "add a flag");
-    fail();
-    await hooks.get("turn.start")!($, { text: "and another", turnId: "se2" }, async (e: unknown) => e);
-    await collect(
-      hooks.get("turn.step")!($, { turnId: "se2", index: 0, effort: "xhigh" }, (e: { model?: string }) =>
-        answeredBy(e.model ?? "claude-sonnet-5"),
-      ),
-    );
-    setTier("sonnet", 0.95, 2, 0.4);
-    const t = await turn(hooks, $, "se3", "and the tests");
-    assert.equal(t.sent.effort, "high", "Jev's effort, not a hold to a placeholder");
-    assert.doesNotMatch(t.text, /kept medium/);
-  });
-
   test("a resume whose cache has expired prices nothing as warm, snapshot or not", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-EXP" };
-    const first = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const first = load(undefined, shared);
     await first.hooks.get("session.start")!(first.$, {}, async (e: unknown) => e);
     first.setContext(20_000);
-    first.setTier("fable", 0.95, 3);
+    first.setTier("fable", "xhigh");
     await turn(first.hooks, first.$, "x1", "plan it");
     await first.hooks.get("session.end")!(first.$, {}, async (e: unknown) => e);
     (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
-    const again = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const again = load(undefined, shared);
     await again.hooks.get("session.start")!(again.$, {}, async (e: unknown) => e);
     await again.hooks.get("classic.SessionStart")!(
       again.$,
@@ -3305,7 +2701,7 @@ describe("register: audit regressions (2026-09-23)", () => {
       async (e: unknown) => e,
     );
     again.setContext(20_000);
-    again.setTier("haiku", 0.99, 0);
+    again.setTier("haiku", "low");
     const t = await turn(again.hooks, again.$, "x2", "2+2");
     assert.equal(t.sent.model, "claude-haiku-5-5", "no warm cache to protect");
     assert.doesNotMatch(t.text, /kept fable/);
@@ -3313,7 +2709,7 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a usage record missing its cache fields does not poison the numbers", async () => {
     const { hooks, $, setTier } = await boot();
-    setTier("opus", 0.95, 1);
+    setTier("opus", "medium");
     await hooks.get("turn.start")!($, { text: "implement it", turnId: "nan1" }, async (e: unknown) => e);
     async function* thin(model: string) {
       yield { kind: "text", index: 0, text: "reply", ref: 1 };
@@ -3343,7 +2739,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     // the moment it cleared, the diff went negative and subtracted a step
     // already billed.
     const { hooks, $, setTier } = await boot();
-    setTier("opus", 0.95, 1);
+    setTier("opus", "medium");
     await hooks.get("turn.start")!($, { text: "implement it", turnId: "mix1" }, async (e: unknown) => e);
     await collect(hooks.get("turn.step")!($, { turnId: "mix1", index: 0 }, () => answeredBy("claude-opus-5-6", "tool_use")));
     const afterPriced = Number((await run(hooks, $, "")).text.match(/spent\s+\$([\d.]+)/)?.[1]);
@@ -3359,7 +2755,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     // step's diff-against-the-row was 0 - 0 — dropping the whole turn from
     // the session total, however many of its steps really did cost money.
     const { hooks, $, setTier } = await boot();
-    setTier("opus", 0.95, 1);
+    setTier("opus", "medium");
     await hooks.get("turn.start")!($, { text: "implement it", turnId: "mix2" }, async (e: unknown) => e);
     await collect(hooks.get("turn.step")!($, { turnId: "mix2", index: 0 }, () => answeredBy("<synthetic>", "tool_use")));
     await collect(hooks.get("turn.step")!($, { turnId: "mix2", index: 1 }, () => answeredBy("claude-opus-5-6")));
@@ -3368,9 +2764,9 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("only the opening of a long prompt is kept, so a session of pastes still saves", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-LONG" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const kit = load(undefined, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("opus", 0.95, 1);
+    kit.setTier("opus", "medium");
     await turn(kit.hooks, kit.$, "long1", "x".repeat(200_000));
     assert.ok(JSON.stringify(shared.store.get("session:sess-LONG")).length < 20_000);
   });
@@ -3379,7 +2775,7 @@ describe("register: audit regressions (2026-09-23)", () => {
     // agent.list says completed at the stop, so the summary is written
     // there; the task's notification then wakes the loop once more.
     const { hooks, $, setTier, setAgentStatus } = await boot();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await hooks.get("turn.start")!($, { text: "review everything", turnId: "q1" }, async (e: unknown) => e);
     setAgentStatus("running");
     await hooks.get("agent.spawn")!($, { prompt: "review the cluster", description: "Review", agentId: "agent-1" }, async (e: { agentId?: string }) => ({ ...e, agentId: "agent-1" }));
@@ -3392,30 +2788,9 @@ describe("register: audit regressions (2026-09-23)", () => {
     assert.equal(both.match(/% cached\)/g)?.length, 1, "one summary across the reply and its wake-up");
   });
 
-  test("an unrouted turn on the same Sonnet model runs at its own effort, which the next turn does not hold to", async () => {
-    const { hooks, $, setTier, setContext, fail, setSessionModel } = await boot({ JEV_ROUTER_CEILING: "xhigh" });
-    setSessionModel("claude-sonnet-5");
-    setContext(20_000);
-    setTier("sonnet", 0.95, 3, 0.9);
-    assert.equal((await turn(hooks, $, "ss1", "add a flag")).sent.effort, "xhigh");
-    fail();
-    // With the session on its own Sonnet, a failed Jev call keeps the turn
-    // there at the routed effort: that is what runs, and what is warm after.
-    let ran = "";
-    await hooks.get("turn.start")!($, { text: "and another", turnId: "ss2" }, async (e: unknown) => e);
-    await collect(
-      hooks.get("turn.step")!($, { turnId: "ss2", index: 0, effort: "medium" }, (e: { model?: string; effort?: string }) => (
-        (ran = e.effort ?? ""), answeredBy(e.model ?? "claude-sonnet-5")
-      )),
-    );
-    setTier("sonnet", 0.95, 1, 0.5);
-    const t = await turn(hooks, $, "ss3", "and the tests");
-    assert.equal(t.sent.effort, ran, "the effort the last turn ran at is what the cache holds");
-  });
-
   test("a wake-up for a task whose reply was given up gets a block of its own", async () => {
     const { hooks, $, setTier, setAgentStatus } = await boot();
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await hooks.get("turn.start")!($, { text: "review everything", turnId: "g1" }, async (e: unknown) => e);
     setAgentStatus("running");
     await hooks.get("agent.spawn")!($, { prompt: "review the cluster", description: "Review", agentId: "agent-1" }, async (e: { agentId?: string }) => ({ ...e, agentId: "agent-1" }));
@@ -3432,271 +2807,22 @@ describe("register: audit regressions (2026-09-23)", () => {
   test("routing off still sees responses rewrite an expired cache", async () => {
     const { hooks, $, setTier, setContext } = await boot();
     setContext(20_000);
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "eo1", "plan it");
     await hooks.get("classic.SessionStart")!($, { source: "resume", model: "claude-fable-5-2", context_tokens: 20_000, prompt_cache_likely_expired: true }, async (e: unknown) => e);
     await run(hooks, $, "off");
     await hooks.get("turn.start")!($, { text: "carry on", turnId: "eo2" }, async (e: unknown) => e);
     await collect(hooks.get("turn.step")!($, { turnId: "eo2", index: 0 }, () => answeredBy("claude-fable-5-2")));
     await run(hooks, $, "on");
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn(hooks, $, "eo3", "2+2");
     assert.match(t.text, /kept fable: haiku costs/, "priced against the cache the off-turn wrote");
   });
 
-  test("Jev is asked before the engine's context is read", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, { store: new Map(), id: "sess-ORDER" });
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    const order: string[] = [];
-    const usage = kit.$.session.usage;
-    kit.$.session.usage = async () => (order.push("usage"), usage());
-    const fetch = kit.$.http.fetch;
-    kit.$.http.fetch = async (u: string, i?: { body?: string }) => (order.push("jev"), fetch(u, i));
-    await turn(kit.hooks, kit.$, "o1", "implement it");
-    assert.deepEqual(order.slice(0, 2), ["jev", "usage"]);
-  });
-
-  describe("compaction by Jev", () => {
-    const transcript = (n: number) => {
-      const out: Record<string, unknown>[] = [{ role: "user", text: "audit the repo", toolUses: [], handle: "h0" }];
-      for (let i = 1; i <= n; i++) {
-        out.push({ role: "assistant", text: "", toolUses: [{ tool_use_id: `u${i}`, tool: "Read", input: {} }], handle: `a${i}` });
-        out.push({ role: "user", text: "", toolUses: [], toolResults: [{ tool_use_id: `u${i}`, text: "x".repeat(2000), isError: false }], handle: `r${i}` });
-      }
-      out.push({ role: "assistant", text: "Done.", toolUses: [], handle: "end" });
-      return out;
-    };
-    /** A harness whose Jev answers routing questions as usual and keeps only call t1 at a compaction. */
-    const withJev = async (env: Record<string, string | undefined> = {}, shared = { store: new Map<string, unknown>(), id: "sess-CMP" }) => {
-      const kit = load({ TYPESAFE_API_KEY: "ts-key", AI_GATEWAY_API_KEY: undefined, JEV_ROUTER_STICKY: "1", ...env }, shared);
-      const routing = kit.$.http.fetch;
-      let compactions = 0;
-      kit.$.http.fetch = async (url: string, init?: { body?: string }) => {
-        const body = JSON.parse(init?.body ?? "{}");
-        const names = Object.keys(body.questions ?? {});
-        if (!names.some((n) => n.startsWith("call_"))) return routing(url, init);
-        compactions++;
-        const answers: Record<string, { noul: number }> = {};
-        for (const n of names) answers[n] = { noul: n.endsWith("_t1") ? 0.9 : 0.1 };
-        return { ok: true, status: 200, headers: {}, text: JSON.stringify({ answers }) };
-      };
-      await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-      return { ...kit, shared, compactions: () => compactions };
-    };
-    const compactEvent = (n = 10) => ({ trigger: "auto", messages: transcript(n) });
-
-    test("a compaction returns Jev's pruned transcript instead of the engine's summary", async () => {
-      const kit = await withJev();
-      let fellThrough = false;
-      const out = await kit.hooks.get("session.compact")!(kit.$, compactEvent(), async (e: unknown) => (fellThrough = true, { messages: [] }));
-      assert.equal(fellThrough, false, "the engine's summary did not run");
-      assert.equal(kit.compactions(), 1, "one Jev request");
-      assert.ok(Array.isArray(out.messages) && out.messages.length < 22 && out.messages.length > 0);
-      assert.equal(out.messages[0].handle, "h0", "an untouched message keeps its handle");
-      assert.match((await run(kit.hooks, kit.$, "")).text, /compact\s+on, Jev prunes tool calls · last: kept \d+\/22 messages, \d+% smaller/);
-    });
-
-    test("too little to remove, or the gateway, leaves the engine's summary to run and /jev says why", async () => {
-      const kit = await withJev();
-      let fellThrough = false;
-      await kit.hooks.get("session.compact")!(kit.$, compactEvent(2), async () => (fellThrough = true, { messages: [] }));
-      assert.equal(fellThrough, true);
-      assert.match((await run(kit.hooks, kit.$, "")).text, /last: engine summary: only \d+% removed, needs 25%/);
-      const gw = await withJev({ TYPESAFE_API_KEY: undefined, AI_GATEWAY_API_KEY: "gw-key" }, { store: new Map(), id: "sess-GW" });
-      fellThrough = false;
-      await gw.hooks.get("session.compact")!(gw.$, compactEvent(), async () => (fellThrough = true, { messages: [] }));
-      assert.equal(fellThrough, true);
-      assert.match((await run(gw.hooks, gw.$, "")).text, /engine summary: the gateway/);
-    });
-
-    test("/jev compact off and on, kept across a reload; JEV_ROUTER_COMPACT=0 seeds off", async () => {
-      const kit = await withJev();
-      assert.match((await run(kit.hooks, kit.$, "compact off")).text, /compaction by Jev off/);
-      let fellThrough = false;
-      await kit.hooks.get("session.compact")!(kit.$, compactEvent(), async () => (fellThrough = true, { messages: [] }));
-      assert.equal(fellThrough, true);
-      assert.equal(kit.compactions(), 0, "Jev is not asked while off");
-      assert.match((await run(kit.hooks, kit.$, "")).text, /compact\s+off \(\/jev compact on\)/);
-      const again = await withJev({}, kit.shared);
-      assert.match((await run(again.hooks, again.$, "compact")).text, /compaction by Jev off/);
-      assert.match((await run(again.hooks, again.$, "compact on")).text, /compaction by Jev on/);
-      const seeded = await withJev({ JEV_ROUTER_COMPACT: "0" }, { store: new Map(), id: "sess-SEED" });
-      assert.match((await run(seeded.hooks, seeded.$, "")).text, /compact\s+off/);
-    });
-
-    test("/clear drops the compaction prune cache, so the new conversation is not scored from the old one's", async () => {
-      const kit = await withJev();
-      const messages = transcript(10);
-      await kit.hooks.get("session.compact")!(kit.$, { trigger: "precompute", messages }, async () => ({ messages: [] }));
-      assert.equal(kit.compactions(), 1);
-      await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "clear" }, async (e: unknown) => e);
-      // Same handles as before the clear: without dropping the cache, this
-      // would match by handle and reuse the old conversation's scoring.
-      await kit.hooks.get("session.compact")!(kit.$, { trigger: "precompute", messages }, async () => ({ messages: [] }));
-      assert.equal(kit.compactions(), 2, "scored again, not reused from before the clear");
-    });
-
-    test("a transcript the engine compacts ahead of time and then for real is scored once", async () => {
-      const kit = await withJev();
-      const messages = transcript(10);
-      const first = await kit.hooks.get("session.compact")!(kit.$, { trigger: "precompute", messages }, async () => ({ messages: [] }));
-      const second = await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", messages }, async () => ({ messages: [] }));
-      assert.equal(kit.compactions(), 1, "one Jev request for both dispatches");
-      assert.deepEqual(second.messages, first.messages);
-      await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", messages: transcript(11) }, async () => ({ messages: [] }));
-      assert.equal(kit.compactions(), 2, "a different transcript is scored again");
-    });
-
-    test("a pruned compaction keeps the hold and scales the context; a summary forgets both", async () => {
-      const kit = await withJev();
-      kit.setTier("fable", 0.95, 3);
-      kit.setContext(20_000);
-      await turn(kit.hooks, kit.$, "cw1", "plan it");
-      await kit.hooks.get("session.compact")!(kit.$, compactEvent(), async () => ({ messages: [] }));
-      kit.setContext(null);
-      kit.setTier("haiku", 0.99, 0);
-      const t = await turn(kit.hooks, kit.$, "cw2", "2+2");
-      assert.equal(t.sent.model, "claude-fable-5-2", "the opening of the transcript is still warm on fable");
-      assert.match(t.text, /kept fable: haiku costs/);
-
-      const sum = await withJev({}, { store: new Map(), id: "sess-SUM" });
-      sum.setTier("fable", 0.95, 3);
-      sum.setContext(20_000);
-      await turn(sum.hooks, sum.$, "cs1", "plan it");
-      await sum.hooks.get("session.compact")!(sum.$, compactEvent(2), async () => ({ messages: [] }));
-      sum.setContext(null);
-      sum.setTier("haiku", 0.99, 0);
-      assert.equal((await turn(sum.hooks, sum.$, "cs2", "2+2")).sent.model, "claude-haiku-5-5", "a summary leaves nothing warm");
-    });
-
-    test("/compact with instructions is the engine's to summarise", async () => {
-      const kit = await withJev();
-      let fellThrough = false;
-      await kit.hooks.get("session.compact")!(kit.$, { ...compactEvent(), trigger: "manual", instructions: "keep the test plan" }, async () => (fellThrough = true, { messages: [] }));
-      assert.equal(fellThrough, true);
-      assert.equal(kit.compactions(), 0);
-    });
-
-    test("a transcript that grew by a few messages since it was scored reuses the scoring, tail appended", async () => {
-      const kit = await withJev();
-      const messages = transcript(10);
-      const first = await kit.hooks.get("session.compact")!(kit.$, { trigger: "precompute", messages }, async () => ({ messages: [] }));
-      const grown = [...messages, { role: "user", text: "and now?", toolUses: [], handle: "h-new" }];
-      const second = await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", messages: grown }, async () => ({ messages: [] }));
-      assert.equal(kit.compactions(), 1, "scored once");
-      assert.equal(second.messages.length, first.messages.length + 1);
-      assert.equal(second.messages.at(-1).handle, "h-new");
-    });
-
-    test("a reused scoring diluted below the bar by a large tail leaves the engine's summary to run", async () => {
-      const kit = await withJev();
-      const messages = transcript(10);
-      await kit.hooks.get("session.compact")!(kit.$, { trigger: "precompute", messages }, async () => ({ messages: [] }));
-      const grown = [...messages, { role: "user", text: "x".repeat(1_000_000), toolUses: [], handle: "h-big" }];
-      let fellThrough = false;
-      await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", messages: grown }, async () => (fellThrough = true, { messages: [] }));
-      assert.equal(kit.compactions(), 1, "not scored again");
-      assert.equal(fellThrough, true, "the engine's summary ran");
-      assert.match((await run(kit.hooks, kit.$, "")).text, /last: engine summary: only \d+% removed, needs 25%/);
-    });
-
-    test("a copy that no longer owns the session does not answer a compaction from its cache", async () => {
-      const shared = { store: new Map<string, unknown>(), id: "sess-OLDCACHE" };
-      const old = await withJev({}, shared);
-      const messages = transcript(10);
-      await old.hooks.get("session.compact")!(old.$, { trigger: "precompute", messages }, async () => ({ messages: [] }));
-      await new Promise((r) => setTimeout(r, 3));
-      (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
-      const fresh = await withJev({}, shared);
-      await fresh.hooks.get("session.start")!(fresh.$, {}, async (e: unknown) => e);
-      let reachedNext = false;
-      await old.hooks.get("session.compact")!(old.$, { trigger: "auto", messages }, async () => (reachedNext = true, { messages: [] }));
-      assert.equal(reachedNext, true, "the stale copy passes the event on");
-    });
-
-    test("a copy that no longer owns the session leaves its state alone at a compaction", async () => {
-      const shared = { store: new Map<string, unknown>(), id: "sess-NOTMINE" };
-      const old = await withJev({ JEV_ROUTER_COMPACT: "0" }, shared);
-      old.setTier("fable", 0.95, 3);
-      old.setContext(20_000);
-      await turn(old.hooks, old.$, "nm1", "plan it");
-      const before = JSON.stringify(shared.store.get("session:sess-NOTMINE"));
-      await new Promise((r) => setTimeout(r, 3));
-      (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
-      const fresh = await withJev({ JEV_ROUTER_COMPACT: "0" }, shared);
-      await fresh.hooks.get("turn.start")!(fresh.$, { text: "claim it", turnId: "nm2" }, async (e: unknown) => e);
-      const saved = JSON.stringify(shared.store.get("session:sess-NOTMINE"));
-      await old.hooks.get("session.compact")!(old.$, compactEvent(), async () => ({ messages: [] }));
-      assert.equal(JSON.stringify(shared.store.get("session:sess-NOTMINE")), saved, "the stale copy wrote nothing");
-      void before;
-    });
-
-    test("after a prune, only the transcript's share of the context is taken off", async () => {
-      const kit = await withJev();
-      kit.setTier("fable", 0.95, 3);
-      kit.setContext(20_000);
-      await turn(kit.hooks, kit.$, "pe1", "plan it");
-      // The last response carried 10k (1k input + 9k cache read in usage()).
-      await kit.hooks.get("session.compact")!(kit.$, compactEvent(10), async () => ({ messages: [] }));
-      kit.setContext(null); // the engine reports nothing yet: /jev shows the router's own estimate
-      const status = (await run(kit.hooks, kit.$, "")).text;
-      const shown = Number(status.match(/cache\s+1h writes · (\d+)k context/)?.[1]);
-      // The transcript is ~20k characters (~5k tokens); most of it is pruned.
-      // 10k carried: ~5k of it transcript, most pruned; the rest stays.
-      assert.ok(shown >= 6 && shown < 10, `system and tools stay counted: ${shown}k`);
-    });
-
-    test("an output the engine's messages carry more than once is taken off once", async () => {
-      // The engine's messages repeat a tool's output on the call and on the
-      // reply (`text` and `result` on both): counted each time, the removal
-      // came out up to four times what the scoring removed.
-      const engineShaped = (n: number) =>
-        transcript(n).map((m) => ({
-          ...m,
-          toolUses: (m.toolUses as Record<string, unknown>[]).map((u) => ({ ...u, text: "x".repeat(2000), result: "x".repeat(2000) })),
-          ...(m.toolResults
-            ? { toolResults: (m.toolResults as Record<string, unknown>[]).map((r) => ({ ...r, result: r.text })) }
-            : {}),
-        }));
-      const shownAfter = async (messages: unknown[], id: string) => {
-        const kit = await withJev({}, { store: new Map<string, unknown>(), id });
-        kit.setTier("fable", 0.95, 3);
-        kit.setContext(20_000);
-        await turn(kit.hooks, kit.$, "dup1", "plan it");
-        await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", messages }, async () => ({ messages: [] }));
-        kit.setContext(null);
-        const status = (await run(kit.hooks, kit.$, "")).text;
-        return Number(status.match(/cache\s+1h writes · (\d+)k context/)?.[1]);
-      };
-      const plainShown = await shownAfter(transcript(10), "sess-DUP1");
-      const engineShown = await shownAfter(engineShaped(10), "sess-DUP2");
-      assert.ok(plainShown > 0);
-      assert.equal(engineShown, plainShown);
-    });
-
-    test("a subagent's compaction does not become /jev's last", async () => {
-      const kit = await withJev();
-      await kit.hooks.get("session.compact")!(kit.$, { ...compactEvent(), agentId: "agent-9" }, async () => ({ messages: [] }));
-      assert.doesNotMatch((await run(kit.hooks, kit.$, "")).text, /last:/);
-    });
-
-    test("a go-ahead after a compaction in the middle of a turn still continues that turn", async () => {
-      const kit = await withJev();
-      kit.setTier("fable", 0.95, 3);
-      kit.setContext(20_000);
-      await kit.hooks.get("turn.start")!(kit.$, { text: "plan it", turnId: "mc1" }, async (e: unknown) => e);
-      await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "mc1", index: 0 }, (e: { model: string }) => answeredBy(e.model, "tool_use")));
-      await kit.hooks.get("session.compact")!(kit.$, compactEvent(2), async () => ({ messages: [] }));
-      await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "mc1", index: 1 }, (e: { model: string }) => answeredBy(e.model)));
-      const yes = await turn(kit.hooks, kit.$, "mc2", "yes");
-      assert.equal(yes.sent.model, "claude-fable-5-2", "continues the turn's decision");
-    });
-  });
-
   test("a prompt repeated by the same copy is routed each time", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, { store: new Map(), id: "sess-REP" });
+    const kit = load(undefined, { store: new Map(), id: "sess-REP" });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("opus", 0.95, 1);
+    kit.setTier("opus", "medium");
     for (const id of ["r1", "r2"]) {
       await kit.hooks.get("turn.start")!(kit.$, { text: "again", turnId: id }, async (e: unknown) => e);
       const out = (await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string }) => answeredBy(e.model))))
@@ -3709,9 +2835,9 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a session id that changes under a live copy is followed, not treated as a stranger", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-OLDID" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const kit = load(undefined, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("opus", 0.9, 1);
+    kit.setTier("opus", "medium");
     await turn(kit.hooks, kit.$, "i1", "implement it");
     shared.id = "sess-NEWID";
     await turn(kit.hooks, kit.$, "i2", "and the tests");
@@ -3724,7 +2850,7 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("the session ending releases its claim, so a later process on it is not left standing aside", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-END" };
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" };
+    const env = {};
     const first = load(env, shared);
     await first.hooks.get("session.start")!(first.$, {}, async (e: unknown) => e);
     await new Promise((r) => setTimeout(r, 5));
@@ -3735,21 +2861,21 @@ describe("register: audit regressions (2026-09-23)", () => {
     // Two processes share the store but not a runtime: clear the runtime's
     // marker so `first` stands for the other process it models.
     (globalThis as { __jevRouterNewest?: number }).__jevRouterNewest = 0;
-    first.setTier("opus", 0.9, 1);
+    first.setTier("opus", "medium");
     assert.equal((await turn(first.hooks, first.$, "e1", "implement the parser")).sent.model, "claude-opus-5-6");
   });
 
   test("two copies of the module in one session: the newest routes and writes, the old stands aside", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-TWO" };
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" };
+    const env = {};
     const old = load(env, shared);
     await old.hooks.get("session.start")!(old.$, {}, async (e: unknown) => e);
-    old.setTier("opus", 0.9, 1);
+    old.setTier("opus", "medium");
     await turn(old.hooks, old.$, "d0", "implement it");
     await new Promise((r) => setTimeout(r, 5));
     // The plugin's files change: the engine loads a second copy and keeps the first.
     const fresh = load(env, shared);
-    fresh.setTier("opus", 0.9, 1);
+    fresh.setTier("opus", "medium");
 
     // The engine runs both copies' hooks on each event, the older one outermost.
     const both = async (id: string, prompt: string) => {
@@ -3770,7 +2896,7 @@ describe("register: audit regressions (2026-09-23)", () => {
 
     const asked = old.fetches();
     const second = await both("d2", "and the docs");
-    assert.equal(old.fetches(), asked, "the old copy no longer asks Jev");
+    assert.equal(old.fetches(), asked, "the old copy no longer asks the router");
     assert.equal(second.match(/✳️/g)?.length, 1);
     assert.equal(second.match(/% cached\)/g)?.length, 1);
 
@@ -3809,13 +2935,13 @@ describe("register: audit regressions (2026-09-23)", () => {
       { from_model: "claude-opus-5-6", to_model: "claude-fable-5-2", source: "resume" },
       async (e: unknown) => e,
     );
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     assert.equal((await turn(hooks, $, "r1", "2+2")).sent.model, "claude-fable-5-2");
   });
 
   test("a nudge that finishes a reply the person started closes it with the summary", async () => {
     const { hooks, $, setTier } = await boot();
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     await hooks.get("turn.start")!($, { text: "plan it", turnId: "n1" }, async (e: unknown) => e);
     await collect(hooks.get("turn.step")!($, { turnId: "n1", index: 0 }, (e: { model: string }) => answeredBy(e.model, "tool_use")));
     const nudged = await turn(hooks, $, "n2", "The user hasn’t heard from you in a while — say what you’re doing, then continue.");
@@ -3825,7 +2951,7 @@ describe("register: audit regressions (2026-09-23)", () => {
 
   test("a turn with no text is the engine continuing, not a prompt to grade", async () => {
     const { hooks, $, setTier, fetches } = await boot();
-    setTier("fable", 0.9, 3);
+    setTier("fable", "xhigh");
     await turn(hooks, $, "e1");
     const asked = fetches();
     const t = await turn(hooks, $, "e2", "");
@@ -3856,16 +2982,6 @@ describe("register: audit regressions (2026-09-23)", () => {
     assert.doesNotMatch(text(none), /% cached\)/);
   });
 
-  test("a held turn names the bar it did not clear", async () => {
-    const { hooks, $, setTier, setContext } = await boot({ JEV_ROUTER_UPGRADE_MAX: "off" });
-    setTier("opus", 0.95, 2);
-    await turn(hooks, $, "b1", "implement it");
-    setContext(150_000);
-    setTier("fable", 0.76, 3);
-    const t = await turn(hooks, $, "b2", "plan the rest");
-    assert.match(t.text, /kept opus: Jev 76% on fable, needs 90%/);
-    await run(hooks, $, "");
-  });
 });
 
 describe("register: audit regressions (2026-09-28)", () => {
@@ -3893,7 +3009,7 @@ describe("register: the environment still governs what no command set (2026-09-2
   const run = (hooks: Map<string, Function>, $: unknown, args: string) =>
     hooks.get('command.run:{"command":"jev"}')!($, { args });
   const boot = async (env: Record<string, string>, shared: { store: Map<string, unknown>; id: string }) => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", ...env }, shared);
+    const kit = load({ ...env }, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return kit;
   };
@@ -3902,21 +3018,20 @@ describe("register: the environment still governs what no command set (2026-09-2
     const first = await boot({}, shared);
     await first.hooks.get("turn.start")!(first.$, { text: "x", turnId: "e1" }, async (e: unknown) => e);
     await collect(first.hooks.get("turn.step")!(first.$, { turnId: "e1", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
-    await run(first.hooks, first.$, "sticky 0.6");
+    await run(first.hooks, first.$, "ceiling medium");
     const again = await boot(
-      { JEV_ROUTER_PRICE_CHECK: "0", JEV_ROUTER_CEILING: "low", JEV_ROUTER_COMPACT: "0", JEV_ROUTER_STICKY: "1" },
+      { JEV_ROUTER_PRICE_CHECK: "0", JEV_ROUTER_CEILING: "low", JEV_ROUTER_EXCLUDE: "fable" },
       shared,
     );
     const status = (await run(again.hooks, again.$, "")).text;
     assert.match(status, /price\s+off/);
-    assert.match(status, /ceiling\s+low/);
-    assert.match(status, /compact\s+off/);
-    assert.match(status, /switch needs 60%/, "the command's bar still wins");
+    assert.match(status, /off: fable/);
+    assert.match(status, /ceiling\s+medium/, "the command's ceiling still wins");
   });
   test("/jev --on and /jev --quiet are the same commands", async () => {
     const { hooks, $ } = load();
-    assert.match((await run(hooks, $, "--off")).text, /routing off/);
-    assert.match((await run(hooks, $, "--on")).text, /routing on/);
+    assert.match((await run(hooks, $, "--off")).text, /Routing off/);
+    assert.match((await run(hooks, $, "--on")).text, /Routing on/);
     assert.doesNotMatch((await run(hooks, $, "--quiet")).text, /not a command/);
   });
 });
@@ -3932,9 +3047,9 @@ describe("register: a switch no response confirmed (2026-09-28)", () => {
       );
       return { sent, text: chunks.filter((c) => c.kind === "text").map((c) => c.text).join("") };
     };
-    setTier("opus", 0.95, 2);
+    setTier("opus");
     assert.equal((await turn("u1", "implement it", (m) => answeredBy(m))).sent, "claude-opus-5-6");
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     // Failed before the model said anything: nothing was written on fable.
     async function* failedEarly() {
       yield { kind: "engine", ref: 1 };
@@ -3943,7 +3058,7 @@ describe("register: a switch no response confirmed (2026-09-28)", () => {
     }
     assert.equal((await turn("u2", "plan it", () => failedEarly())).sent, "claude-fable-5-2");
     setContext(150_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     const t = await turn("u3", "what is 2+2", (m) => answeredBy(m));
     assert.match(t.text, /kept opus: haiku costs/, "priced against opus, which is what is warm");
   });
@@ -3955,13 +3070,13 @@ describe("register: a switch no response confirmed (2026-09-28)", () => {
       const chunks = await collect(hooks.get("turn.step")!($, { turnId: id, index: 0 }, (e: { model: string }) => answer(e.model)));
       return chunks.filter((c) => c.kind === "text").map((c) => c.text).join("");
     };
-    setTier("opus", 0.95, 2);
+    setTier("opus");
     await turn("v1", "implement it", (m) => answeredBy(m));
-    setTier("fable", 0.95, 3);
+    setTier("fable", "xhigh");
     // Esc after text began: no usage, but the request was read on fable.
     await turn("v2", "plan it", () => modelSays("Let me"));
     setContext(150_000);
-    setTier("haiku", 0.99, 0);
+    setTier("haiku", "low");
     assert.match(await turn("v3", "what is 2+2", (m) => answeredBy(m)), /kept fable: haiku costs/);
   });
 
@@ -3969,15 +3084,15 @@ describe("register: a switch no response confirmed (2026-09-28)", () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-UNC" };
     const first = load(undefined, shared);
     await first.hooks.get("session.start")!(first.$, {}, async (e: unknown) => e);
-    first.setTier("opus", 0.95, 2);
+    first.setTier("opus");
     await first.hooks.get("turn.start")!(first.$, { text: "implement it", turnId: "r1" }, async (e: unknown) => e);
     await collect(first.hooks.get("turn.step")!(first.$, { turnId: "r1", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
-    first.setTier("fable", 0.95, 3);
+    first.setTier("fable", "xhigh");
     await first.hooks.get("turn.start")!(first.$, { text: "plan it", turnId: "r2" }, async (e: unknown) => e);
     await new Promise((r) => setTimeout(r, 5));
     const again = load(undefined, shared);
     again.setContext(150_000);
-    again.setTier("haiku", 0.99, 0);
+    again.setTier("haiku", "low");
     await again.hooks.get("turn.start")!(again.$, { text: "what is 2+2", turnId: "r3" }, async (e: unknown) => e);
     const chunks = await collect(again.hooks.get("turn.step")!(again.$, { turnId: "r3", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
     assert.match(chunks.filter((c) => c.kind === "text").map((c) => c.text).join(""), /kept opus: haiku costs/);
@@ -4009,7 +3124,7 @@ describe("register: a resume into another session in the same process (2026-09-2
     await a.hooks.get("classic.SessionStart")!(a.$, { source: "resume" }, async (e: unknown) => e);
     const before = a.fetches();
     await a.hooks.get("turn.start")!(a.$, { text: "plan it", turnId: "a2" }, async (e: unknown) => e);
-    assert.equal(a.fetches(), before, "B's own /jev off holds: Jev is not asked");
+    assert.equal(a.fetches(), before, "B's own /jev off holds: the router is not asked");
     assert.match((await run(a.hooks, a.$, "")).text, /ceiling\s+xhigh/, "A's /jev ceiling low stayed in A");
   });
   test("releases the old session's claim, so another process can route it later", async () => {
@@ -4059,15 +3174,13 @@ describe("register: store growth (2026-09-29)", () => {
   });
 });
 
-describe("register: what a task's notification sends to Jev (2026-09-29)", () => {
-  test("only the one-line summary, never the task's result", async () => {
-    const { hooks, $, lastState, fetches } = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_NOTIFY_CONTINUE: "0" });
+describe("register: what a task's notification sends to the router (2026-09-29)", () => {
+  test("nothing: the turn goes on without a question", async () => {
+    const { hooks, $, fetches } = load();
     const notice =
       '<task-notification><task-id>t9</task-id><summary>Agent "reader" completed</summary><result>API_TOKEN=sk-secret-123 found in .env</result></task-notification>';
     await hooks.get("turn.start")!($, { text: notice, turnId: "p1" }, async (e: unknown) => e);
-    assert.equal(fetches(), 1, "Jev was asked");
-    assert.equal(lastState(), 'Agent "reader" completed');
-    assert.doesNotMatch(lastState() ?? "", /sk-secret/);
+    assert.equal(fetches(), 0);
   });
 });
 
@@ -4121,7 +3234,7 @@ describe("register: round-3 audit (2026-09-29)", () => {
     shared.id = "sess-EC";
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", context_tokens: 10_000, model: "claude-opus-5-6" }, async (e: unknown) => e);
     kit.setContext(10_000);
-    kit.setTier("haiku", 0.95, 0);
+    kit.setTier("haiku", "low");
     await kit.hooks.get("turn.start")!(kit.$, { text: "2+2", turnId: "e1" }, async (e: unknown) => e);
     let sent = "";
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "e1", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
@@ -4140,9 +3253,9 @@ describe("register: round-3 audit (2026-09-29)", () => {
 
   test("/jev -- off, and a tab between words, are read as typed", async () => {
     const kit = await started();
-    assert.match((await run(kit.hooks, kit.$, "-- off")).text, /routing off/);
+    assert.match((await run(kit.hooks, kit.$, "-- off")).text, /Routing off/);
     assert.match((await run(kit.hooks, kit.$, "price\toff")).text, /price checks off/);
-    assert.match((await run(kit.hooks, kit.$, "sticky\t80%")).text, /80%/);
+    assert.match((await run(kit.hooks, kit.$, "ceiling\tlow")).text, /low for all/);
   });
 
   test("a reload mid-turn keeps the cost of steps not yet saved", async () => {
@@ -4160,7 +3273,7 @@ describe("register: round-3 audit (2026-09-29)", () => {
 
   test("a go-ahead after the engine's summary compaction continues the tier that proposed the work", async () => {
     const kit = await started();
-    kit.setTier("fable", 0.95, 3);
+    kit.setTier("fable", "xhigh");
     await turnOn(kit, "g1", "plan it");
     await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", messages: [] }, async () => ({ messages: [] }));
     let sent = "";
@@ -4172,7 +3285,7 @@ describe("register: round-3 audit (2026-09-29)", () => {
   test("Fable's first-request effort is for the first request only, not every step of the first turn", async () => {
     const kit = load(undefined, { store: new Map(), id: "sess-FT" });
     kit.setContext(null);
-    kit.setTier("fable", 0.95, 1);
+    kit.setTier("fable", "medium");
     await kit.hooks.get("turn.start")!(kit.$, { text: "plan it", turnId: "f1" }, async (e: unknown) => e);
     const efforts: string[] = [];
     for (let i = 0; i < 3; i++)
@@ -4181,13 +3294,13 @@ describe("register: round-3 audit (2026-09-29)", () => {
     assert.deepEqual(efforts.slice(1), ["medium", "medium"]);
   });
 
-  test("a notification after a turn that ended with no summary gets its own route line", async () => {
+  test("a notification after a turn that ended with no summary closes that reply", async () => {
     const kit = await started();
-    kit.fail();
     await kit.hooks.get("turn.start")!(kit.$, { text: "go", turnId: "n1" }, async (e: unknown) => e);
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "n1", index: 0 }, () => modelSays("partial")));
     const woke = await turnOn(kit, "n2", "<task-notification><task-id>bash-1</task-id><summary>Background command finished</summary></task-notification>");
-    assert.match(woke, /^> ✳️ /);
+    assert.doesNotMatch(woke, /✳️/);
+    assert.match(woke, /2 turns: opus, opus \(1 woken by tasks\)/);
   });
 
   test("past the limit, failed agents are dropped before completed ones, which a message could resume", async () => {
@@ -4210,34 +3323,6 @@ describe("register: round-3 audit (2026-09-29)", () => {
     assert.ok(kept.includes("agent-10"), "completed ones are kept while failed ones remain to drop");
   });
 
-  test("a subagent's compaction does not replace the main loop's saved scoring", async () => {
-    const kit = await started({ TYPESAFE_API_KEY: "ts", AI_GATEWAY_API_KEY: undefined });
-    let calls = 0;
-    kit.$.http.fetch = (async (_u: string, init?: { body?: string }) => {
-      calls++;
-      const names = Object.keys(JSON.parse(init?.body ?? "{}").questions ?? {});
-      const answers: Record<string, { noul: number }> = {};
-      for (const n of names) answers[n] = { noul: 0.1 };
-      return { ok: true, status: 200, headers: {}, text: JSON.stringify({ answers }) };
-    }) as never;
-    const msgs = (tag: string) => {
-      const out: unknown[] = [{ role: "user", text: "go", toolUses: [], handle: `${tag}0` }];
-      for (let i = 1; i <= 10; i++) {
-        out.push({ role: "assistant", text: "", toolUses: [{ tool_use_id: `${tag}u${i}`, tool: "Read", input: {} }], handle: `${tag}a${i}` });
-        out.push({ role: "user", text: "", toolUses: [], toolResults: [{ tool_use_id: `${tag}u${i}`, text: "x".repeat(3000), isError: false }], handle: `${tag}r${i}` });
-      }
-      out.push({ role: "assistant", text: "done", toolUses: [], handle: `${tag}end` });
-      return out;
-    };
-    const main = msgs("m");
-    await kit.hooks.get("session.compact")!(kit.$, { trigger: "precompute", messages: main }, async () => ({ messages: [] }));
-    const afterMain = calls;
-    await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", agentId: "agent-9", messages: msgs("s") }, async () => ({ messages: [] }));
-    const afterSub = calls;
-    await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", messages: main }, async () => ({ messages: [] }));
-    assert.equal(calls, afterSub, "the main loop's real compaction reused its scoring");
-    assert.ok(afterMain > 0);
-  });
 });
 
 describe("register: round-3 audit, persistence (2026-09-29)", () => {
@@ -4250,7 +3335,7 @@ describe("register: round-3 audit, persistence (2026-09-29)", () => {
     await new Promise((r) => setTimeout(r, 5));
     const b = load(undefined, shared);
     b.setContext(60_000);
-    b.setTier("fable", 0.95, 3);
+    b.setTier("fable", "xhigh");
     await b.hooks.get("turn.start")!(b.$, { text: "plan it", turnId: "x1" }, async (e: unknown) => e);
     let sent = "";
     await collect(b.hooks.get("turn.step")!(b.$, { turnId: "x1", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
@@ -4261,25 +3346,14 @@ describe("register: round-3 audit, persistence (2026-09-29)", () => {
     const a = load(undefined, shared);
     await a.hooks.get("session.start")!(a.$, {}, async (e: unknown) => e);
     await a.hooks.get('command.run:{"command":"jev"}')!(a.$, { args: "quiet" });
-    a.setTier("opus", 0.95, 2);
+    a.setTier("opus");
     await a.hooks.get("turn.start")!(a.$, { text: "implement", turnId: "q1" }, async (e: unknown) => e);
     await collect(a.hooks.get("turn.step")!(a.$, { turnId: "q1", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
-    a.setTier("fable", 0.95, 3);
+    a.setTier("fable", "xhigh");
     await a.hooks.get("turn.start")!(a.$, { text: "plan", turnId: "q2" }, async (e: unknown) => e);
     await collect(a.hooks.get("turn.step")!(a.$, { turnId: "q2", index: 0 }, () => modelSays("Let me")));
     const snap = shared.store.get("session:sess-QC") as { unconfirmed: unknown };
     assert.equal(snap.unconfirmed, null);
-  });
-  test("a notification's question to Jev says it is a task's report", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_NOTIFY_CONTINUE: "0" });
-    let instructions = "";
-    const inner = kit.$.http.fetch;
-    kit.$.http.fetch = (async (url: string, init?: { body?: string }) => {
-      instructions = JSON.parse(init?.body ?? "{}").questions?.tier?.instructions ?? "";
-      return inner(url, init);
-    }) as never;
-    await kit.hooks.get("turn.start")!(kit.$, { text: '<task-notification><task-id>t</task-id><summary>Agent "r" completed</summary></task-notification>', turnId: "k1" }, async (e: unknown) => e);
-    assert.match(instructions, /finished and reported back/);
   });
 });
 
@@ -4329,7 +3403,7 @@ describe("register: round-4 audit (2026-09-29)", () => {
     shared.id = "sess-X2";
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", prompt_cache_likely_expired: true, context_tokens: 60_000, model: "claude-opus-5-6" }, async (e: unknown) => e);
     kit.setContext(60_000);
-    kit.setTier("fable", 0.95, 3);
+    kit.setTier("fable", "xhigh");
     await kit.hooks.get("turn.start")!(kit.$, { text: "plan it", turnId: "z2" }, async (e: unknown) => e);
     let sent = "";
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "z2", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
@@ -4373,15 +3447,6 @@ describe("register: round-4 audit (2026-09-29)", () => {
     for (let i = 0; i < 150; i++) await kit.hooks.get("turn.start")!(kit.$, { text: "", turnId: `nu${i}` }, async (e: unknown) => e);
     const snap = shared.store.get("session:sess-NUDGE") as { reply: number[] };
     assert.ok(snap.reply.length <= 64, `reply ${snap.reply.length}`);
-  });
-
-  test("/clear forgets the last compaction", async () => {
-    const kit = load();
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", messages: [{ role: "user", text: "a", toolUses: [], handle: "h" }] }, async () => ({ messages: [] }));
-    assert.match((await run(kit.hooks, kit.$, "")).text, /last:/);
-    await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "clear" }, async (e: unknown) => e);
-    assert.doesNotMatch((await run(kit.hooks, kit.$, "")).text, /last:/);
   });
 
   test("/jev quiet between turn.start and the first text drops that turn's line", async () => {
@@ -4462,7 +3527,7 @@ describe("register: round-5 findings (2026-09-29)", () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-FORK" };
     const kit = load(undefined, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("fable", 0.95, 3);
+    kit.setTier("fable", "xhigh");
     await kit.hooks.get("agent.spawn")!(kit.$, { prompt: "p", description: "d", subagentType: "Explore", fork: false, background: true }, async (e: { model?: string }) => ({ model: e.model ?? "inherit", agentId: "routed-1" }));
     for (let i = 0; i < 60; i++)
       await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: `fk${i}`, index: 0, agentId: `fork-${i}` }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-6")));
@@ -4476,7 +3541,7 @@ describe("register: round-5 findings (2026-09-29)", () => {
   test("/clear with an unreadable agent list keeps a running agent's routing", async () => {
     const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("fable", 0.95, 3);
+    kit.setTier("fable", "xhigh");
     await kit.hooks.get("agent.spawn")!(kit.$, { prompt: "p", description: "d", subagentType: "Explore", fork: false, background: true }, async (e: { model?: string }) => ({ model: e.model ?? "inherit", agentId: "agent-1" }));
     kit.$.agent.list = async () => { throw new Error("unavailable"); };
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "clear" }, async (e: unknown) => e);
@@ -4495,7 +3560,7 @@ describe("register: round-5 findings (2026-09-29)", () => {
     shared.store.set("seen:session:sess-DEAD", { birth: newer, at: dead });
     const before = kit.fetches();
     await kit.hooks.get("turn.start")!(kit.$, { text: "plan it", turnId: "d1" }, async (e: unknown) => e);
-    assert.equal(kit.fetches(), before + 1, "Jev was asked: this copy routes");
+    assert.equal(kit.fetches(), before + 1, "the router was asked: this copy routes");
   });
 });
 
@@ -4568,13 +3633,13 @@ describe("register: round-6 session driver findings (2026-09-29)", () => {
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.setSessionModel("claude-sonnet-5-6");
     kit.setContext(20_000);
-    kit.setTier("fable", 0.95, 3);
+    kit.setTier("fable", "xhigh");
     await kit.hooks.get("turn.start")!(kit.$, { text: "switch to fable", turnId: "x1" }, async (e: unknown) => e);
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "x1", index: 0 }, (e: { model: string }) => answeredBy(e.model, "tool_use")));
     await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", messages: [] }, async () => ({ messages: [] }));
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "x1", index: 1 }, (e: { model: string }) => answeredBy(e.model)));
     await run(kit.hooks, kit.$, "tiers off fable");
-    kit.setTier("opus", 0.95, 2);
+    kit.setTier("opus");
     let sent = "";
     await kit.hooks.get("turn.start")!(kit.$, { text: "next", turnId: "x2" }, async (e: unknown) => e);
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "x2", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
@@ -4609,7 +3674,7 @@ describe("register: round-6 session driver findings (2026-09-29)", () => {
   });
   test("a resume that reports another model than the snapshot's is not held to the snapshot's", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-RA" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const kit = load(undefined, shared);
     kit.setSessionModel("claude-haiku-5-5");
     kit.setContext(30_000);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
@@ -4630,7 +3695,7 @@ describe("register: round-6 session driver findings (2026-09-29)", () => {
     shared.id = "sess-RA";
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-6", context_tokens: 30_000 }, async (e: unknown) => e);
     await run(kit.hooks, kit.$, "tiers off haiku");
-    kit.setTier("sonnet", 0.5);
+    kit.setTier("sonnet");
     assert.notEqual(await turn("r2", "implement the next part"), "claude-haiku-5-5");
   });
 
@@ -4654,7 +3719,7 @@ describe("register: round-7 findings (2026-09-29)", () => {
   });
   test("a resume's reported model is not undone by a cut-short switch the snapshot still holds", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-RU" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const kit = load(undefined, shared);
     kit.setSessionModel("claude-haiku-5-5");
     kit.setContext(30_000);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
@@ -4667,14 +3732,14 @@ describe("register: round-7 findings (2026-09-29)", () => {
     };
     kit.fail();
     await turn("u0", "implement it");
-    kit.setTier("opus", 0.95, 2);
+    kit.setTier("opus");
     await turn("u1", "design the system", false);
     shared.id = "sess-RU2";
     kit.setSessionModel("claude-sonnet-5-6");
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-sonnet-5-6", context_tokens: 30_000 }, async (e: unknown) => e);
     shared.id = "sess-RU";
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-sonnet-5-6", context_tokens: 30_000 }, async (e: unknown) => e);
-    kit.setTier("haiku", 0.5, 2);
+    kit.setTier("haiku");
     assert.equal(await turn("u2", "implement the next part"), "claude-sonnet-5-6");
   });
   test("a seen: record whose owner record is gone is swept once old", async () => {
@@ -4691,19 +3756,19 @@ describe("register: round-7 findings (2026-09-29)", () => {
 describe("register: round-7 full-read findings (2026-09-29)", () => {
   test("in a fresh process that restored first, a resume's reported model still applies", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-FR" };
-    const a = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const a = load(undefined, shared);
     await a.hooks.get("session.start")!(a.$, {}, async (e: unknown) => e);
-    a.setTier("fable", 0.95, 3);
+    a.setTier("fable", "xhigh");
     await a.hooks.get("turn.start")!(a.$, { text: "plan", turnId: "f1" }, async (e: unknown) => e);
     await collect(a.hooks.get("turn.step")!(a.$, { turnId: "f1", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
     await a.hooks.get("session.end")!(a.$, {}, async (e: unknown) => e);
     (globalThis as { __jevRouterLive?: unknown }).__jevRouterLive = undefined;
-    const b = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const b = load(undefined, shared);
     b.setSessionModel("claude-sonnet-5-6");
     b.setContext(30_000);
     await b.hooks.get("session.start")!(b.$, {}, async (e: unknown) => e);
     await b.hooks.get("classic.SessionStart")!(b.$, { source: "resume", model: "claude-sonnet-5-6", context_tokens: 30_000 }, async (e: unknown) => e);
-    b.setTier("haiku", 0.4, 1);
+    b.setTier("haiku", "medium");
     let sent = "";
     await b.hooks.get("turn.start")!(b.$, { text: "next", turnId: "f2" }, async (e: unknown) => e);
     await collect(b.hooks.get("turn.step")!(b.$, { turnId: "f2", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
@@ -4714,7 +3779,7 @@ describe("register: round-7 full-read findings (2026-09-29)", () => {
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     await kit.hooks.get("turn.start")!(kit.$, { text: "x", turnId: "g1" }, async (e: unknown) => e);
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "g1", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
-    // /model leaves nothing running to stay on, so a Jev failure is unrouted.
+    // /model leaves nothing running to stay on, so a failed answer leaves it unrouted.
     await kit.hooks.get("classic.PostModelSwitch")!(kit.$, { from_model: "claude-opus-5-6", to_model: "claude-sonnet-5-6", source: "user" }, async (e: unknown) => e);
     kit.fail();
     await kit.hooks.get("turn.start")!(kit.$, { text: "y", turnId: "g2" }, async (e: unknown) => e);
@@ -4769,7 +3834,7 @@ describe("register: the prompt cache countdown", () => {
   });
 
   test("JEV_ROUTER_CACHE_TIMER=0 shows and runs nothing", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_CACHE_TIMER: "0" });
+    const kit = load({ JEV_ROUTER_CACHE_TIMER: "0" });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     await turn(kit, "d1");
     assert.ok(!(await footer(kit)).some((m) => m.startsWith("cache ")));
@@ -4852,7 +3917,7 @@ describe("register: the prompt cache countdown", () => {
   });
 
   test("JEV_ROUTER_CACHE_TIMER=0 omits the cache line from the reply summary", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_CACHE_TIMER: "0" });
+    const kit = load({ JEV_ROUTER_CACHE_TIMER: "0" });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     await kit.hooks.get("turn.start")!(kit.$, { text: "quiet cache", turnId: "q1" }, async (e: unknown) => e);
     const chunks = await collect(
@@ -4919,14 +3984,14 @@ describe("register: round-8 findings (2026-09-29)", () => {
   });
   test("a same-session resume reporting a dated id of the running model keeps the routed tier", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-DT" };
-    const a = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const a = load(undefined, shared);
     await a.hooks.get("session.start")!(a.$, {}, async (e: unknown) => e);
-    a.setTier("opus", 0.95, 3);
+    a.setTier("opus", "xhigh");
     await a.hooks.get("turn.start")!(a.$, { text: "x", turnId: "d1" }, async (e: unknown) => e);
     await collect(a.hooks.get("turn.step")!(a.$, { turnId: "d1", index: 0 }, (e: { model: string }) => answeredBy(e.model)));
     await a.hooks.get("classic.SessionStart")!(a.$, { source: "resume", model: "claude-opus-5-6-20260901", context_tokens: 30_000 }, async (e: unknown) => e);
     a.setContext(30_000);
-    a.setTier("opus", 0.95, 3);
+    a.setTier("opus", "xhigh");
     let sent = "";
     await a.hooks.get("turn.start")!(a.$, { text: "y", turnId: "d2" }, async (e: unknown) => e);
     await collect(a.hooks.get("turn.step")!(a.$, { turnId: "d2", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
@@ -4937,7 +4002,7 @@ describe("register: round-8 findings (2026-09-29)", () => {
 describe("register: a restored session model is checked against the engine's (2026-09-29)", () => {
   test("a resume without a model does not hold to the placeholder of the session's old model", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-LA" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_EXCLUDE: "opus" }, shared);
+    const kit = load({ JEV_ROUTER_EXCLUDE: "opus" }, shared);
     const start = kit.hooks.get("classic.SessionStart")!;
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.setSessionModel("claude-opus-5");
@@ -4953,7 +4018,7 @@ describe("register: a restored session model is checked against the engine's (20
     kit.setSessionModel("claude-opus-5-6");
     kit.setContext(100_000);
     await start(kit.$, { source: "resume", context_tokens: 100_000 }, async (e: unknown) => e);
-    kit.setTier("haiku", 0.6);
+    kit.setTier("haiku");
     let sent = "";
     await kit.hooks.get("turn.start")!(kit.$, { text: "implement cursor pagination", turnId: "l2" }, async (e: unknown) => e);
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "l2", index: 0 }, (e: { model: string }) => ((sent = e.model ?? "claude-opus-5-6"), answeredBy(sent))));
@@ -4962,7 +4027,7 @@ describe("register: a restored session model is checked against the engine's (20
   test("a second process on another model does not send the first one's placeholder", async () => {
     const g = globalThis as { __jevRouterNewest?: number; __jevRouterLive?: unknown };
     const shared = { store: new Map<string, unknown>(), id: "sess-LP" };
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_EXCLUDE: "fable" };
+    const env = { JEV_ROUTER_EXCLUDE: "fable" };
     const a = load(env, shared);
     await a.hooks.get("session.start")!(a.$, {}, async (e: unknown) => e);
     a.setSessionModel("claude-fable-5-2");
@@ -4977,7 +4042,7 @@ describe("register: a restored session model is checked against the engine's (20
     const b = load(env, shared);
     b.setSessionModel("claude-sonnet-5-6");
     b.setContext(100_000);
-    b.setTier("haiku", 0.6);
+    b.setTier("haiku");
     await b.hooks.get("session.start")!(b.$, {}, async (e: unknown) => e);
     let sent = "";
     await b.hooks.get("turn.start")!(b.$, { text: "implement cursor pagination for reports", turnId: "p2" }, async (e: unknown) => e);
@@ -4987,8 +4052,8 @@ describe("register: a restored session model is checked against the engine's (20
 });
 
 describe("register: text typed ahead of a notification (2026-09-29)", () => {
-  test("is sent to Jev without the notification's result", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+  test("is sent to the router without the notification's result", async () => {
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     const text =
       "please look\n<task-notification><task-id>t9</task-id><summary>Agent \"reader\" completed</summary><result>API_TOKEN=sk-secret-123</result></task-notification>";
@@ -5043,7 +4108,7 @@ describe("register: round-9 findings (2026-09-29)", () => {
       g.__jevRouterNewest = undefined;
       g.__jevRouterLive = undefined;
       const shared = { store: new Map<string, unknown>(), id: "sess-SA" };
-      const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "0.8" };
+      const env = {};
       if (withSnapshotA) {
         const p1 = load(env, shared);
         await p1.hooks.get("session.start")!(p1.$, {}, async (e: unknown) => e);
@@ -5060,7 +4125,7 @@ describe("register: round-9 findings (2026-09-29)", () => {
       kit.setSessionModel("claude-sonnet-5-6");
       kit.setContext(100_000);
       await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "claude-opus-5-6", context_tokens: 100_000 }, async (e: unknown) => e);
-      kit.setTier("haiku", 0.5);
+      kit.setTier("haiku");
       let sent = "";
       await kit.hooks.get("turn.start")!(kit.$, { text: "rename this variable", turnId: "b1" }, async (e: unknown) => e);
       await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "b1", index: 0 }, (e: { model: string }) => ((sent = e.model ?? "(session)"), answeredBy(sent))));
@@ -5069,8 +4134,8 @@ describe("register: round-9 findings (2026-09-29)", () => {
     assert.equal(await run(true), await run(false));
   });
 
-  test("a typed prompt that mentions the notification tag is sent to Jev whole", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+  test("a typed prompt that mentions the notification tag is sent to the router whole", async () => {
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     const text = "Refactor the parser so each <task-notification> block is read with a real XML parser, then add tests";
     await kit.hooks.get("turn.start")!(kit.$, { text, turnId: "tg1" }, async (e: unknown) => e);
@@ -5078,7 +4143,7 @@ describe("register: round-9 findings (2026-09-29)", () => {
   });
 
   test("malformed events pass through without throwing", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+    const kit = load();
     const pass = async (e: unknown) => e;
     await kit.hooks.get("session.start")!(kit.$, {}, pass);
     await kit.hooks.get("turn.start")!(kit.$, { text: 42, turnId: "m1" }, pass);
@@ -5092,7 +4157,7 @@ describe("register: round-9 findings (2026-09-29)", () => {
   });
 
   test("an error with a carriage return does not break the route line", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.$.http.fetch = async () => {
       throw new Error("jev: $.http.fetch(x) failed: boom\r```\r# INJECTED");
@@ -5113,13 +4178,11 @@ describe("register: round-10 findings (2026-09-29)", () => {
     kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args }, async (e: unknown) => e) as Promise<{ text: string }>;
 
   for (const [name, notice] of [
-    ["status before task-id", '<task-notification>\n<status>completed</status>\n<task-id>t9</task-id>\n<summary>Agent "reader" completed</summary>\n<result>API_TOKEN=sk-secret-123</result>\n</task-notification>'],
-    ["summary before task-id", '<task-notification><summary>Agent "reader" completed</summary><task-id>t9</task-id><result>API_TOKEN=sk-secret-123</result></task-notification>'],
     ["typed text on the same line", 'please look <task-notification><task-id>t9</task-id><summary>Agent "reader" completed</summary><result>API_TOKEN=sk-secret-123</result></task-notification>'],
-    ["an attribute on the tag", '<task-notification id="1"><task-id>t9</task-id><summary>Agent "reader" completed</summary><result>API_TOKEN=sk-secret-123</result></task-notification>'],
+    ["typed text on a line of its own", 'please look\n<task-notification id="1"><task-id>t9</task-id><summary>Agent "reader" completed</summary><result>API_TOKEN=sk-secret-123</result></task-notification>'],
   ] as const)
-    test(`a notification's result stays out of Jev's state: ${name}`, async () => {
-      const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_NOTIFY_CONTINUE: "0" });
+    test(`a notification's result stays out of the router's state: ${name}`, async () => {
+      const kit = load();
       await kit.hooks.get("turn.start")!(kit.$, { text: notice, turnId: "p1" }, async (e: unknown) => e);
       assert.doesNotMatch(kit.lastState() ?? "", /sk-secret/);
       assert.match(kit.lastState() ?? "", /reader/);
@@ -5127,7 +4190,7 @@ describe("register: round-10 findings (2026-09-29)", () => {
 
   test("/jev off then on right after a restore still checks the live model", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-RA10" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, shared);
+    const kit = load(undefined, shared);
     kit.setSessionModel("claude-haiku-5-5");
     kit.setContext(30_000);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
@@ -5147,13 +4210,13 @@ describe("register: round-10 findings (2026-09-29)", () => {
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", context_tokens: 30_000 }, async (e: unknown) => e);
     await jev(kit, "off");
     await jev(kit, "on");
-    kit.setTier("sonnet", 0.5);
+    kit.setTier("sonnet");
     assert.notEqual(await step("r2", "implement the next part"), "claude-haiku-5-5");
   });
 
   test("a ceiling lowered while an agent runs binds its later requests", async () => {
     const kit = load();
-    kit.setTier("fable", 0.98, 3);
+    kit.setTier("fable", "xhigh");
     await kit.hooks.get("agent.spawn")!(kit.$, { tool_use_id: "tu1", prompt: "audit the code base carefully", description: "Audit", subagentType: "general-purpose", parentModel: "claude-opus-5-6", fork: false, background: true }, async (e: { model?: string }) => ({ model: e.model, agentId: "agent-c1" }));
     const step = async (turnId: string) => {
       let sent: { effort?: string } = {};
@@ -5166,7 +4229,7 @@ describe("register: round-10 findings (2026-09-29)", () => {
   });
 
   test("/jev off <tier> and /jev none do not lift the ceiling", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw", JEV_ROUTER_CEILING: "fable:medium" });
+    const kit = load({ JEV_ROUTER_CEILING: "fable:medium" });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     for (const args of ["off fable", "none"]) {
       const out = await jev(kit, args);
@@ -5176,12 +4239,6 @@ describe("register: round-10 findings (2026-09-29)", () => {
     assert.match((await jev(kit, "ceiling off")).text, /max/, "the ceiling command still opens it");
   });
 
-  test("with only a gateway key, /jev compact and the status line say the engine summarises", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw" });
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    assert.match((await jev(kit, "compact")).text, /gateway cannot score/);
-    assert.match((await jev(kit, "")).text, /compact\s+on, but the gateway cannot score/);
-  });
 });
 
 describe("register: round-10 driver findings (2026-09-29)", () => {
@@ -5204,12 +4261,12 @@ describe("register: round-10 driver findings (2026-09-29)", () => {
 
   test("a resume naming no model does not carry an earlier resume's model into another session", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-CB" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined, JEV_ROUTER_EXCLUDE: "fable" }, shared);
+    const kit = load({ JEV_ROUTER_EXCLUDE: "fable" }, shared);
     const start = kit.hooks.get("classic.SessionStart")!;
     kit.setSessionModel("claude-haiku-5-5");
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.setContext(20_000);
-    kit.setTier("sonnet", 0.9, 1);
+    kit.setTier("sonnet", "medium");
     await stepOf(kit, "b0", "plan the billing architecture", "claude-haiku-5-5");
     shared.id = "sess-CA";
     kit.setSessionModel("claude-fable-5-2");
@@ -5218,15 +4275,15 @@ describe("register: round-10 driver findings (2026-09-29)", () => {
     kit.setSessionModel("claude-opus-5");
     kit.setContext(143_772);
     await start(kit.$, { source: "resume", context_tokens: 143_772 }, async (e: unknown) => e);
-    kit.setTier("sonnet", 0.6, 1);
+    kit.setTier("sonnet", "medium");
     const { sent } = await stepOf(kit, "b1", "implement cursor pagination", "claude-opus-5");
     assert.notEqual(sent, "claude-fable-5-2");
   });
 
   test("a reply whose first line is a long route-line look-alike still gets the route line and keeps routing", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("haiku", 0.95, 1);
+    kit.setTier("haiku", "medium");
     const first = await stepOf(kit, "lo1", "rename foo to bar", "claude-opus-5-6", [`> ⚠️ not routed: ${"word ".repeat(250)}`, "more words", "\nand more"]);
     assert.equal(first.sent, "claude-haiku-5-5");
     assert.match(first.out, /^> ✳️ haiku · /);
@@ -5235,7 +4292,7 @@ describe("register: round-10 driver findings (2026-09-29)", () => {
   });
 
   test("prose that opens with the notification tag is a typed prompt", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     const text = "<task-notification> blocks keep appearing in my logs; what writes them? Plan a fix across the hooks.";
     await kit.hooks.get("turn.start")!(kit.$, { text, turnId: "pt1" }, async (e: unknown) => e);
@@ -5244,7 +4301,7 @@ describe("register: round-10 driver findings (2026-09-29)", () => {
 
   test("a fetch that rejects with no Error says so in words", async () => {
     for (const thrown of [undefined, { code: 1 }]) {
-      const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+      const kit = load();
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
       kit.$.http.fetch = async () => {
         throw thrown;
@@ -5255,20 +4312,11 @@ describe("register: round-10 driver findings (2026-09-29)", () => {
     }
   });
 
-  test("a transcript message without text is left to the engine", async () => {
-    const kit = load({ TYPESAFE_API_KEY: "ts-key", AI_GATEWAY_API_KEY: undefined });
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    let fellThrough = false;
-    await kit.hooks.get("session.compact")!(kit.$, { trigger: "auto", messages: [{ role: "user", toolUses: [] }] }, async () => ((fellThrough = true), { messages: [] }));
-    assert.ok(fellThrough);
-    const status = (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" }, async (e: unknown) => e)) as { text: string };
-    assert.doesNotMatch(status.text, /Cannot read/);
-  });
 });
 
 describe("register: off-contract spawn fields and chunks (2026-09-29)", () => {
   test("a spawn with no description, and chunks that are not text, pass through", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     await kit.hooks.get("agent.spawn")!(kit.$, { prompt: "x", description: null, subagentType: {} }, async () => ({ agentId: "ag-n" }));
     await kit.hooks.get("turn.start")!(kit.$, { text: "implement it", turnId: "nc1" }, async (e: unknown) => e);
@@ -5289,8 +4337,8 @@ describe("register: off-contract spawn fields and chunks (2026-09-29)", () => {
 });
 
 describe("register: a subagent's prompt is cut at a notification (2026-09-29)", () => {
-  test("a result pasted into a task does not reach Jev", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+  test("a result pasted into a task does not reach the router", async () => {
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     const prompt = "Continue from this:\n<task-notification>\n<task-id>a</task-id>\n<summary>done</summary>\n<result>AWS_SECRET=abc</result>\n</task-notification>\nand follow up";
     await kit.hooks.get("agent.spawn")!(kit.$, { prompt, description: "follow up", subagentType: "general-purpose" }, async () => ({ agentId: "ag-p" }));
@@ -5323,7 +4371,7 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
   for (const direct of [true, false])
     test(`a resume naming no model does not send a turned-off tier the session left${direct ? "" : " (via another session)"}`, async () => {
       const shared = { store: new Map<string, unknown>(), id: "sess-R0" };
-      const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined, JEV_ROUTER_EXCLUDE: "opus" }, shared);
+      const kit = load({ JEV_ROUTER_EXCLUDE: "opus" }, shared);
       const start = kit.hooks.get("classic.SessionStart")!;
       kit.setSessionModel("claude-fable-5-2");
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
@@ -5337,20 +4385,20 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
         kit.setSessionModel("claude-sonnet-5-6");
         kit.setContext(21_694);
         await start(kit.$, { source: "resume", context_tokens: 21_694 }, async (e: unknown) => e);
-        kit.setTier("sonnet", 0.84, 1);
+        kit.setTier("sonnet", "medium");
         await turnOn(kit, "b1", "help me plan the architecture for multi-tenant billing", "claude-sonnet-5-6");
       }
       shared.id = "sess-RA";
       kit.setSessionModel("claude-fable-5-2");
       kit.setContext(null);
       await start(kit.$, { source: "resume", context_tokens: 0 }, async (e: unknown) => e);
-      kit.setTier("sonnet", 0.67, 2);
+      kit.setTier("sonnet");
       const { sent } = await turnOn(kit, "a2", "refactor the reports module", "claude-fable-5-2");
       assert.ok(!sent.startsWith("claude-opus"), sent);
     });
 
   test("a reload after a resume that named the model sends that model, not the snapshot's", async () => {
-    const env = { AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined, JEV_ROUTER_EXCLUDE: "haiku,sonnet,opus" };
+    const env = { JEV_ROUTER_EXCLUDE: "haiku,sonnet,opus" };
     const shared = { store: new Map<string, unknown>(), id: "sess-L0" };
     let kit = load(env, shared);
     kit.setSessionModel("claude-opus-5-6");
@@ -5372,16 +4420,16 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
     kit.setSessionModel("claude-opus-5");
     kit.setContext(394_418);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("fable", 0.91, 3);
+    kit.setTier("fable", "xhigh");
     const { sent } = await turnOn(kit, "a2", "use haiku", "claude-opus-5");
     assert.notEqual(sent, "claude-opus-5-6");
   });
 
   test("an answering model id a snapshot could not hold is not adopted", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-OD" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" }, shared);
+    const kit = load(undefined, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("opus", 0.95, 2);
+    kit.setTier("opus");
     await kit.hooks.get("turn.start")!(kit.$, { text: "plan it", turnId: "o1" }, async (e: unknown) => e);
     await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "o1", index: 0 }, () =>
       (async function* () {
@@ -5389,29 +4437,29 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
         yield { kind: "stop", stopReason: "end_turn", usage: { model: "claude-opus-5-6\u0001x", input_tokens: 10 } };
       })(),
     ));
-    kit.setTier("haiku", 0.5, 2);
+    kit.setTier("haiku");
     await turnOn(kit, "o2", "now rename foo", "claude-opus-5-6");
     const { unpack } = await import("../hooks/persist.ts");
     assert.notEqual(unpack(shared.store.get("session:sess-OD")), null);
   });
 
   test("a stream cut short while a look-alike opener is held still opens with the real line", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("sonnet", 0.95, 2);
+    kit.setTier("sonnet");
     const { out } = await turnOn(kit, "ls1", "rename foo to bar", "claude-opus-5-6", ["> ✳️ fable · xhigh · kept fable: sonnet costs $2.03 vs $0.11 · 0ms", "word ", " more"], false);
     assert.match(out, /^> ✳️ sonnet · /);
   });
 
   test("usage read ahead is counted when the engine stops reading first", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-BR" };
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key" }, shared);
+    const kit = load(undefined, shared);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("haiku", 0.95, 2);
+    kit.setTier("haiku");
     await kit.hooks.get("turn.start")!(kit.$, { text: "rename foo to bar", turnId: "br1" }, async (e: unknown) => e);
     const it = kit.hooks.get("turn.step")!(kit.$, { turnId: "br1", index: 0 }, (e: { model: string }) =>
       (async function* () {
-        yield { kind: "text", index: 0, text: "> ✳️ haiku · medium · Jev 55% · 3ms", ref: 1 };
+        yield { kind: "text", index: 0, text: "> ✳️ haiku · medium · the router 55% · 3ms", ref: 1 };
         yield { kind: "text", index: 0, text: "word word", ref: 2 };
         yield { kind: "stop", stopReason: "end_turn", usage: { model: e.model, input_tokens: 1000, output_tokens: 1000, cache_read_input_tokens: 200_000, cache_creation_input_tokens: 0 } };
       })(),
@@ -5423,7 +4471,7 @@ describe("register: round-13 driver findings (2026-09-29)", () => {
 
   test("a rejection with a number or blank text reads as unknown error", async () => {
     for (const thrown of [Number.NaN, Number.POSITIVE_INFINITY, 0, "   "]) {
-      const kit = load({ AI_GATEWAY_API_KEY: "gw-key" });
+      const kit = load();
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
       kit.$.http.fetch = async () => {
         throw thrown;
@@ -5438,7 +4486,7 @@ describe("register: the live-model check reads only a model it can name (2026-09
   for (const live of ["default", "opus", "opusplan"])
     test(`a warm placeholder holds when the engine reports ${live}`, async () => {
       const shared = { store: new Map<string, unknown>(), id: "sess-LV" };
-      const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined }, shared);
+      const kit = load(undefined, shared);
       kit.setSessionModel("claude-opus-5-6");
       kit.setContext(150_000);
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
@@ -5447,7 +4495,7 @@ describe("register: the live-model check reads only a model it can name (2026-09
       await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "lv1", index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-6")));
       await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", context_tokens: 150_000 }, async (e: unknown) => e);
       kit.setSessionModel(live);
-      kit.setTier("sonnet", 0.55, 2);
+      kit.setTier("sonnet");
       let sent = "";
       await kit.hooks.get("turn.start")!(kit.$, { text: "now the next part", turnId: "lv2" }, async (e: unknown) => e);
       await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "lv2", index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
@@ -5476,11 +4524,11 @@ describe("register: model spellings (2026-09-29)", () => {
   };
 
   test("an alias from /model (opusplan) is not held to as a model", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "0" });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.setSessionModel("opusplan");
     kit.setContext(120_000);
-    kit.setTier("sonnet", 0.6, 2);
+    kit.setTier("sonnet");
     const t1 = await stepWith(kit, "op1", "implement cursor pagination", "claude-sonnet-5-6");
     assert.equal(t1.sent, "claude-sonnet-5-6");
     assert.doesNotMatch(t1.line, /kept opus/);
@@ -5488,24 +4536,24 @@ describe("register: model spellings (2026-09-29)", () => {
 
   for (const spelling of ["claude-sonnet-5-6@20260901", "us.anthropic.claude-sonnet-5-6-v1:0"])
     test(`a provider's spelling in usage (${spelling}) keeps the turn routed, so /jev tiers off applies`, async () => {
-      const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined, JEV_ROUTER_PRICE_CHECK: "0" });
+      const kit = load({ JEV_ROUTER_PRICE_CHECK: "0" });
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
       kit.setContext(20_000);
-      kit.setTier("sonnet", 0.96, 2);
+      kit.setTier("sonnet");
       const t1 = await stepWith(kit, "us1", "plan it", "claude-opus-5-6", spelling);
       assert.equal(t1.sent, "claude-sonnet-5-6");
       await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "tiers off sonnet" }, async (e: unknown) => e);
-      kit.setTier("fable", 0.32, 2);
+      kit.setTier("fable");
       const t2 = await stepWith(kit, "us2", "and the next part", "claude-opus-5-6");
       assert.ok(!t2.sent.includes("sonnet"), t2.sent);
     });
 
   test("a kept turn goes out in the engine's own spelling", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined });
+    const kit = load();
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     kit.setSessionModel("claude-opus-5-6[1m]");
     kit.setContext(120_000);
-    kit.setTier("sonnet", 0.6, 2);
+    kit.setTier("sonnet");
     const t1 = await stepWith(kit, "sp1", "implement it", "claude-opus-5-6");
     assert.equal(t1.sent, "claude-opus-5-6");
   });
@@ -5530,30 +4578,30 @@ describe("register: a tier's own alias stands for its model (2026-09-29)", () =>
   };
   for (const alias of ["opus", "opus[1m]"])
     test(`a session on ${alias} keeps its warm cache on the first routed turn`, async () => {
-      const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined });
+      const kit = load();
       kit.setSessionModel(alias);
       kit.setContext(120_000);
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-      kit.setTier("sonnet", 0.6, 2);
+      kit.setTier("sonnet");
       const t = await stepOn(kit, "al1", "implement it", "claude-opus-5-6");
       assert.equal(t.sent, "claude-opus-5-6");
       assert.match(t.line, /kept opus/);
     });
   test("a hold on a version guessed from `opus` goes out as the engine's own Opus", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined });
+    const kit = load();
     kit.setSessionModel("opus");
     kit.setContext(120_000);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("sonnet", 0.6, 2);
+    kit.setTier("sonnet");
     const t = await stepOn(kit, "oo1", "implement it", "claude-opus-4-1");
     assert.equal(t.sent, "claude-opus-4-1", "kept is kept: no cold switch to another Opus");
   });
   test("every step of a turn held on `opus` goes out as the engine's own Opus, and the history says so", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined });
+    const kit = load();
     kit.setSessionModel("opus");
     kit.setContext(120_000);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("sonnet", 0.6, 2);
+    kit.setTier("sonnet");
     await kit.hooks.get("turn.start")!(kit.$, { text: "implement it", turnId: "ms1" }, async (e: unknown) => e);
     const sent: string[] = [];
     for (let i = 0; i < 3; i++)
@@ -5571,20 +4619,20 @@ describe("register: a tier's own alias stands for its model (2026-09-29)", () =>
     assert.doesNotMatch(status.text, /asked/);
   });
   for (const mode of ["reload", "resume"] as const)
-    test(`a warm Opus Jev routed stays after a ${mode} of an \`opus\` session`, async () => {
+    test(`a warm Opus the router routed stays after a ${mode} of an \`opus\` session`, async () => {
       const g = globalThis as { __jevRouterNewest?: number; __jevRouterLive?: unknown };
       const store = new Map<string, unknown>();
       const mk = () => {
-        const k = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined }, { store, id: "sess-RR" });
+        const k = load(undefined, { store, id: "sess-RR" });
         k.setContext(800);
         k.setSessionModel("opus");
         return k;
       };
       const a = mk();
       await a.hooks.get("session.start")!(a.$, {}, async (e: unknown) => e);
-      a.setTier("sonnet", 0.95, 2);
+      a.setTier("sonnet");
       await stepOn(a, "rr1", "implement it", "claude-opus-4-1");
-      a.setTier("opus", 0.9, 2);
+      a.setTier("opus");
       await stepOn(a, "rr2", "plan it", "claude-opus-4-1");
       g.__jevRouterNewest = undefined;
       g.__jevRouterLive = undefined;
@@ -5593,480 +4641,139 @@ describe("register: a tier's own alias stands for its model (2026-09-29)", () =>
       if (mode === "resume")
         await b.hooks.get("classic.SessionStart")!(b.$, { source: "resume", model: "opus", context_tokens: 800 }, async (e: unknown) => e);
       await b.hooks.get("session.start")!(b.$, {}, async (e: unknown) => e);
-      b.setTier("opus", 0.9, 2);
+      b.setTier("opus");
       const t3 = await stepOn(b, "rr3", "and the next part", "claude-opus-4-1");
       assert.equal(t3.sent, "claude-opus-5-6", "the routed Opus is warm; the engine's older one is not");
     });
   test("after a resume naming `opus`, a held turn goes out as the engine's own Opus", async () => {
     // A process started by the resume itself: no session.start first.
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined });
+    const kit = load();
     kit.setSessionModel("opus");
     kit.setContext(120_000);
     await kit.hooks.get("classic.SessionStart")!(kit.$, { source: "resume", model: "opus", context_tokens: 120_000 }, async (e: unknown) => e);
-    kit.setTier("sonnet", 0.6, 2);
+    kit.setTier("sonnet");
     const t = await stepOn(kit, "ro1", "implement it", "claude-opus-4-1");
     assert.equal(t.sent, "claude-opus-4-1");
   });
   for (const tier of ["opus", "sonnet"] as const)
-    test(`once a response names the model, the alias's guess is gone (/model to an older Opus, Jev ${tier})`, async () => {
-      const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "0" });
+    test(`once a response names the model, the alias's guess is gone (/model to an older Opus, the router ${tier})`, async () => {
+      const kit = load();
       kit.setSessionModel("opus");
       kit.setContext(120_000);
       await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-      kit.setTier("opus", 0.95, 2);
+      kit.setTier("opus");
       await stepOn(kit, "sg1", "implement it", "claude-opus-5-6");
       kit.setSessionModel("claude-opus-5");
-      kit.setTier(tier, 0.95, 3);
+      kit.setTier(tier, "xhigh");
       const t2 = await stepOn(kit, "sg2", "refactor the parser across files", "claude-opus-5");
       assert.equal(t2.sent, "claude-opus-5-6", "the warm Opus, not a cold older one");
     });
   test("a provider's spelling of the session model is not priced as a switch to itself", async () => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: undefined });
+    const kit = load();
     kit.setSessionModel("claude-opus-5-6@20260901");
     kit.setContext(120_000);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    kit.setTier("opus", 0.9, 2);
+    kit.setTier("opus");
     const t = await stepOn(kit, "vx1", "plan it", "claude-opus-5-6@20260901");
     assert.equal(t.sent, "claude-opus-5-6@20260901");
     assert.doesNotMatch(t.line, /kept claude/);
   });
 });
 
-describe("register: plan and catalog (2026-10-21)", () => {
-  const started = async (over: Record<string, string | undefined> = {}, reply?: unknown, shared?: { store: Map<string, unknown>; id: string }) => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", ...over }, shared);
-    if (reply !== undefined) kit.setCatalog(reply);
+describe("register: on Pro nothing ever runs on Fable", () => {
+  const started = async (env: Record<string, string | undefined> = {}) => {
+    const kit = load({ JEV_ROUTER_PLAN: undefined, ...env });
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
+    kit.setTier("fable", "xhigh");
     return kit;
   };
-  const report = async (kit: Awaited<ReturnType<typeof started>>) =>
-    (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" })).text as string;
-  // The catalog is applied to the pricing functions for the whole process.
-  const reset = () => { setOverlay(null); setLadderModels(null); };
-  afterEach(reset);
-  // The clock outside every built-in plan offer, unless a test moves it.
-  let clock = Date.UTC(2027, 0, 1);
-  beforeEach(() => {
-    clock = Date.UTC(2027, 0, 1);
-    mock.method(Date, "now", () => clock);
-  });
-  afterEach(() => mock.restoreAll());
+  const turn = async (kit: ReturnType<typeof load>, id: string, text: string) => {
+    await kit.hooks.get("turn.start")!(kit.$, { text, turnId: id }, async (e: unknown) => e);
+    let sent = "";
+    await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string }) => ((sent = e.model), answeredBy(e.model))));
+    return sent;
+  };
+  const spawn = async (kit: ReturnType<typeof load>, model: string | undefined) => {
+    let sent: string | undefined;
+    await kit.hooks.get("agent.spawn")!(
+      kit.$,
+      { prompt: "review the design", description: "Review", subagentType: "general-purpose", fork: false, ...(model === undefined ? {} : { model }) },
+      async (e: { model?: string }) => ((sent = e.model), { agentId: `a-${model}` }),
+    );
+    return sent;
+  };
+  const run = (kit: ReturnType<typeof load>, args: string) => kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args }) as Promise<{ text: string }>;
 
-  const file = (over: Record<string, unknown> = {}) => ({
-    schema: 1,
-    updated: "2026-10-21",
-    models: {},
-    plans: { pro: { excludeLines: ["fable"] }, max: { excludeLines: [] }, api: { excludeLines: [] } },
-    deciders: {},
-    ...over,
+  test("no plan set is Pro, and the router is not even offered it", async () => {
+    for (const plan of [undefined, "", "pro", "Pro ", "enterprise"]) {
+      const kit = await started({ JEV_ROUTER_PLAN: plan });
+      assert.equal(await turn(kit, "p1", "design the migration"), "claude-opus-5-6", String(plan));
+      assert.deepEqual(kit.asked()[0]!.body.levels, [0, 1, 2]);
+    }
+    const max = await started({ JEV_ROUTER_PLAN: "max" });
+    assert.equal(await turn(max, "p2", "design the migration"), "claude-fable-5-2");
   });
 
-  test("no plan set: every tier is offered, and the report says how to set one", async () => {
+  test("not when the prompt names it, and not through /jev tiers", async () => {
     const kit = await started();
-    const r = await report(kit);
-    assert.match(r, /plan\s+not set \(JEV_ROUTER_PLAN=pro\|max\|api\)/);
-    assert.match(r, /tiers\s+haiku, sonnet, opus, fable/);
+    assert.equal(await turn(kit, "p3", "use fable and plan it"), "claude-opus-5-6");
+    assert.match((await run(kit, "tiers on fable")).text, /not in the pro plan/);
+    assert.equal(await turn(kit, "p4", "design the migration"), "claude-opus-5-6");
   });
 
-  test("pro leaves out fable: Jev is not offered it, and the report says why", async () => {
-    const kit = await started({ JEV_ROUTER_PLAN: "pro" });
-    const r = await report(kit);
-    assert.match(r, /plan\s+pro, does not cover fable — Fable is not in Pro's usage limits: it runs on pay-as-you-go usage credits/);
-    assert.match(r, /tiers\s+haiku, sonnet, opus\n/);
-    assert.match(r, /excluded\s+fable/);
+  test("not by a subagent that names it: that one is routed, and with no answer runs on the best tier left", async () => {
+    const kit = await started();
+    for (const named of ["fable", "fable[1m]", "claude-fable-5-2"]) assert.equal(await spawn(kit, named), "claude-opus-5-6", named);
+    kit.setTier("haiku", "low");
+    assert.equal(await spawn(kit, "fable"), "claude-haiku-5-5", "the router's pick for the task");
+    kit.fail();
+    assert.equal(await spawn(kit, "fable"), "claude-opus-5-6");
+    const asked = kit.fetches();
+    assert.equal(await spawn(kit, "sonnet"), "sonnet", "any other named model is the caller's");
+    assert.equal(kit.fetches(), asked);
   });
 
-  test("pro offers fable through the Fable 5.2 launch week, and the report says so", async () => {
-    clock = Date.UTC(2026, 10, 10, 12);
-    const kit = await started({ JEV_ROUTER_PLAN: "pro" });
-    const r = await report(kit);
-    assert.match(r, /plan\s+pro, every tier covered — Fable 5\.2 launch offer: Fable is in Pro's usage limits/);
-    assert.match(r, /tiers\s+haiku, sonnet, opus, fable/);
-    assert.doesNotMatch(r, /excluded\s+fable/);
-  });
-
-  test("a pro session still open when the offer ends stops offering fable", async () => {
-    clock = Date.UTC(2026, 10, 17, 7, 59);
-    const kit = await started({ JEV_ROUTER_PLAN: "pro" });
-    assert.match(await report(kit), /tiers\s+haiku, sonnet, opus, fable/);
-    clock = Date.UTC(2026, 10, 17, 8, 0);
-    const r = await report(kit);
-    assert.match(r, /tiers\s+haiku, sonnet, opus\n/);
-    assert.match(r, /plan\s+pro, does not cover fable — Fable is not in Pro's usage limits/);
-  });
-
-  test("when the offer ends only fable goes: other tiers set by /jev tiers stay as set", async () => {
-    clock = Date.UTC(2026, 10, 17, 7, 59);
-    const kit = await started({ JEV_ROUTER_PLAN: "pro" });
-    await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "tiers off haiku" });
-    assert.match(await report(kit), /tiers\s+sonnet, opus, fable/);
-    clock = Date.UTC(2026, 10, 17, 8, 0);
-    assert.match(await report(kit), /tiers\s+sonnet, opus\n/);
-    // Asked for again after the offer, it is the person's to pay for, and stays.
-    await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "tiers on fable" });
-    clock = Date.UTC(2026, 10, 18);
-    assert.match(await report(kit), /tiers\s+sonnet, opus, fable/);
-  });
-
-  test("a turn in the offer week can be sent to fable", async () => {
-    clock = Date.UTC(2026, 10, 10, 12);
-    const kit = await started({ JEV_ROUTER_PLAN: "pro" });
-    kit.setTier("fable", 0.95, 3);
-    await kit.hooks.get("turn.start")!(kit.$, { text: "plan the migration", turnId: "f1" }, async (e: unknown) => e);
-    let sent: { model?: string } = {};
-    for await (const _ of kit.hooks.get("turn.step")!(kit.$, { turnId: "f1", index: 0 }, (e: { model: string }) => {
-      sent = e;
-      return answeredBy("claude-fable-5-2");
-    }));
-    assert.equal(sent.model, "claude-fable-5-2");
-  });
-
-  test("the catalog's offers replace the built-in ones", async () => {
-    clock = Date.UTC(2026, 10, 10, 12);
-    const kit = await started(
-      { JEV_ROUTER_PLAN: "pro", JEV_ROUTER_CATALOG: undefined },
-      file({ plans: { pro: { excludeLines: ["fable"], offers: [] } } }),
-    );
-    assert.match(await report(kit), /plan\s+pro, does not cover fable/);
-  });
-
-  test("the catalog can word the plan note itself", async () => {
-    const kit = await started(
-      { JEV_ROUTER_PLAN: "pro", JEV_ROUTER_CATALOG: undefined },
-      file({ plans: { pro: { excludeLines: ["fable"], note: "ask finance first" } } }),
-    );
-    assert.match(await report(kit), /plan\s+pro, does not cover fable — ask finance first/);
-  });
-
-  test("max and api cover every tier, and a plan nobody knows leaves nothing out", async () => {
-    for (const plan of ["max", "API", " Max "]) {
-      const r = await report(await started({ JEV_ROUTER_PLAN: plan }));
-      assert.match(r, /every tier covered/, plan);
-      assert.match(r, /tiers\s+haiku, sonnet, opus, fable/);
-    }
-    const odd = await report(await started({ JEV_ROUTER_PLAN: "team" }));
-    assert.match(odd, /plan\s+team, every tier covered/);
-  });
-
-  test("the plan and JEV_ROUTER_EXCLUDE add up, and /jev tiers can still bring a tier back", async () => {
-    const kit = await started({ JEV_ROUTER_PLAN: "pro", JEV_ROUTER_EXCLUDE: "haiku" });
-    assert.match(await report(kit), /tiers\s+sonnet, opus\n/);
-    await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "tiers on fable" });
-    assert.match(await report(kit), /tiers\s+sonnet, opus, fable/);
-  });
-
-  test("the catalog's word on a plan beats the built-in table", async () => {
-    const kit = await started({ JEV_ROUTER_PLAN: "pro", JEV_ROUTER_CATALOG: undefined }, file({ plans: { pro: { excludeLines: [] } } }));
-    const r = await report(kit);
-    assert.match(r, /plan\s+pro, every tier covered/);
-    assert.match(r, /catalog\s+fetched · data from 2026-10-21/);
-    assert.equal(kit.catalogFetches(), 1);
-  });
-
-  test("a catalog line the ladder does not have (mythos) excludes nothing", async () => {
-    const kit = await started({ JEV_ROUTER_PLAN: "pro", JEV_ROUTER_CATALOG: undefined }, file({ plans: { pro: { excludeLines: ["mythos"] } } }));
-    assert.match(await report(kit), /plan\s+pro, every tier covered/);
-  });
-
-  const nextFable = () => file({
-    defaults: { fable: "claude-fable-5-3" },
-    models: { "claude-fable-5-3": {
-      line: "fable", maxInputTokens: 2_000_000,
-      price: { input: 6, write5m: 7.5, write1h: 12, read: 0.15, output: 30 },
-    } },
-  });
-  async function routeFable(kit: Awaited<ReturnType<typeof started>>) {
-    kit.setTier("fable", 0.99, 3);
-    await kit.hooks.get("turn.start")!(kit.$, { text: "plan the migration", turnId: "catalog-next" }, async (e: unknown) => e);
-    let sent: { model?: string } = {};
-    await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "catalog-next", index: 0 }, (e: { model: string }) => {
-      sent = e;
-      return answeredBy(e.model);
-    }));
-    return sent.model;
-  }
-
-  test("a Max login without an Anthropic API key routes to the catalog's next Fable", async () => {
-    const kit = await started({ JEV_ROUTER_CATALOG: undefined, JEV_ROUTER_PLAN: "max" }, nextFable());
-    assert.equal(kit.modelsFetches(), 0, "no authenticated Models API request");
-    assert.equal(await routeFable(kit), "claude-fable-5-3");
-    assert.equal(ladderPrice("fable").output, 30, "switch checks use the new price");
-    assert.equal(windowOf("fable"), 2_000_000, "the window follows the new model");
-    assert.match(await report(kit), /fable-5-3 ✓/);
-  });
-
-  test("a late catalog saves new defaults for the next session without switching this one", async () => {
-    let finish!: (value: unknown) => void;
-    const pending = new Promise((resolve) => { finish = resolve; });
-    const shared = { store: new Map<string, unknown>(), id: "sess-late-defaults" };
-    const first = await started({ JEV_ROUTER_CATALOG: undefined }, pending, shared);
-    assert.equal(await routeFable(first), "claude-fable-5-2");
-    finish(nextFable());
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.match(await report(first), /catalog\s+fetched/);
-    assert.equal(ladderPrice("fable").output, 40, "late metadata does not change the running model");
-    const next = await started({ JEV_ROUTER_CATALOG: undefined }, "down", { ...shared, id: "sess-next-defaults" });
-    assert.equal(next.catalogFetches(), 0, "the saved catalog answers");
-    assert.equal(await routeFable(next), "claude-fable-5-3");
-  });
-
-  test("a saved catalog older than the plugin does not take a tier back to an older model", async () => {
-    // Seen 2026-12-22: the copy saved minutes before 5.6 became the default
-    // sent every pick to 5.5 for its six hours, whatever the plugin shipped.
-    const model = (line: string) => ({
-      line,
-      maxInputTokens: 1_000_000,
-      price: { input: 4, write5m: 5, write1h: 8, read: 0.2, output: 20 },
-    });
-    const old = file({
-      models: { "claude-opus-5-5": model("opus"), "claude-sonnet-5-5": model("sonnet") },
-      defaults: { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5" },
-    });
-    const shared = { store: new Map<string, unknown>(), id: "sess-old-catalog" };
-    await started({ JEV_ROUTER_CATALOG: undefined }, old, shared);
-    reset();
-    const kit = await started({ JEV_ROUTER_CATALOG: undefined }, "down", { ...shared, id: "sess-new-plugin" });
-    assert.equal(kit.catalogFetches(), 0, "the saved catalog answers");
-    assert.equal(MODEL_OF.opus, "claude-opus-5-6");
-    assert.equal(MODEL_OF.sonnet, "claude-sonnet-5-6");
-    for (const [tier, id] of [["opus", "claude-opus-5-6"], ["sonnet", "claude-sonnet-5-6"]] as const) {
-      kit.setTier(tier, 0.95, 3);
-      await kit.hooks.get("turn.start")!(kit.$, { text: `work for ${tier}`, turnId: tier }, async (e: unknown) => e);
-      let sent: { model?: string } = {};
-      for await (const _ of kit.hooks.get("turn.step")!(kit.$, { turnId: tier, index: 0 }, (e: { model: string }) => {
-        sent = e;
-        return answeredBy(id);
-      }));
-      assert.equal(sent.model, id);
-    }
-    // Nor weighed: a price hold hid it as "kept claude-opus-5-6: claude-opus-5-5 costs …".
-    assert.doesNotMatch(await report(kit), /(?:opus|sonnet)-5-5/);
-  });
-
-  test("a bad catalog default stays on the built-in model", async () => {
-    const kit = await started({ JEV_ROUTER_CATALOG: undefined }, { ...nextFable(), defaults: { fable: "unpriced-model" } });
-    assert.equal(await routeFable(kit), "claude-fable-5-2");
-    assert.match(await report(kit), /ignored default fable/);
-  });
-
-  test("turning the catalog off keeps built-in models even when new defaults are published", async () => {
-    const kit = await started({ JEV_ROUTER_CATALOG: "0" }, nextFable());
-    assert.equal(kit.catalogFetches(), 0);
-    assert.equal(await routeFable(kit), "claude-fable-5-2");
-  });
-
-  test("saved catalog defaults still route without a key when a refresh fails", async () => {
-    const shared = { store: new Map<string, unknown>(), id: "sess-defaults" };
-    await started({ JEV_ROUTER_CATALOG: undefined }, nextFable(), shared);
-    clock += 7 * 3_600_000;
-    const offline = await started({ JEV_ROUTER_CATALOG: undefined }, "down", shared);
-    assert.equal(offline.catalogFetches(), 1);
-    assert.equal(offline.modelsFetches(), 0);
-    assert.equal(await routeFable(offline), "claude-fable-5-3");
-    assert.match(await report(offline), /saved copy, the fetch failed/);
-  });
-
-  test("the catalog's prices reach the cost line", async () => {
-    const kit = await started(
-      { JEV_ROUTER_CATALOG: undefined },
-      file({
-        models: {
-          "claude-opus-5-6": {
-            line: "opus",
-            price: { input: 40, write5m: 50, write1h: 80, read: 2, output: 200 },
-          },
-        },
-      }),
-    );
-    assert.match(await report(kit), /catalog\s+fetched/);
-    assert.equal(priceOfModel("claude-opus-5-6")?.output, 200);
-    assert.equal(ladderPrice("opus").input, 40);
-  });
-
-  test("a catalog that cannot be fetched leaves the built-in tables and says so", async () => {
-    const kit = await started({ JEV_ROUTER_CATALOG: undefined }, "down");
-    assert.match(await report(kit), /catalog\s+none, the built-in tables answer · HTTP 503/);
-    assert.equal(priceOfModel("claude-opus-5-6")?.output, 20);
-  });
-
-  test("a catalog still on its way does not hold the session up", async () => {
-    const kit = await started({ JEV_ROUTER_CATALOG: undefined }, "hang");
-    assert.match(await report(kit), /catalog\s+loading \(the built-in tables answer until it is in\)/);
-    assert.equal(kit.catalogFetches(), 1);
-    // The session is up and routing meanwhile.
-    kit.setTier("opus", 0.95, 2);
-    assert.equal((await kit.hooks.get("turn.start")!(kit.$, { text: "implement it", turnId: "h1" }, async (e: unknown) => e)) !== undefined, true);
-  });
-
-  test("a saved copy in date is used without a second request", async () => {
-    const shared = { store: new Map<string, unknown>(), id: "sess-cat" };
-    await started({ JEV_ROUTER_CATALOG: undefined }, file(), shared);
-    const second = await started({ JEV_ROUTER_CATALOG: undefined }, "down", shared);
-    assert.equal(second.catalogFetches(), 0);
-    assert.match(await report(second), /catalog\s+saved copy · data from 2026-10-21/);
-  });
-
-  test("JEV_ROUTER_CATALOG=0 makes no request and shows no catalog line", async () => {
-    const kit = await started({ JEV_ROUTER_CATALOG: "0" }, file());
-    assert.equal(kit.catalogFetches(), 0);
-    assert.match(await report(kit), /catalog\s+not loaded/);
-  });
-
-  test("a catalog URL off GitHub is refused unless allowed, and no request goes out", async () => {
-    const kit = await started({ JEV_ROUTER_CATALOG: undefined, JEV_ROUTER_CATALOG_URL: "https://example.com/c.json" }, file());
-    assert.equal(kit.catalogFetches(), 0);
-    assert.match(await report(kit), /not allowlisted/);
+  test("on Max a subagent that names it gets it", async () => {
+    const kit = await started({ JEV_ROUTER_PLAN: "max" });
+    assert.equal(await spawn(kit, "fable"), "fable");
+    assert.equal(kit.fetches(), 0);
   });
 });
 
-describe("register: the model list (2026-10-21)", () => {
-  const yes = { supported: true };
-  const listed = (id: string, line: string, created: string, over: Record<string, unknown> = {}) => ({
-    id,
-    display_name: id,
-    created_at: created,
-    lifecycle: "active",
-    line,
-    max_input_tokens: 1_000_000,
-    capabilities: { effort: { supported: true, low: yes, medium: yes, high: yes, xhigh: yes, max: yes } },
-    ...over,
-  });
-  const current = () => ({
-    data: [
-      listed("claude-haiku-5-5", "haiku", "2026-10-07T00:00:00Z"),
-      listed("claude-sonnet-5-6", "sonnet", "2026-09-28T00:00:00Z"),
-      listed("claude-opus-5-6", "opus", "2026-09-21T00:00:00Z"),
-      listed("claude-fable-5-2", "fable", "2026-09-01T00:00:00Z"),
-    ],
-    has_more: false,
-    last_id: null,
-  });
-  const withNewOpus = () => ({ ...current(), data: [...current().data, listed("claude-opus-6", "opus", "2026-11-01T00:00:00Z")] });
-  const catalogWithOpus6 = {
-    schema: 1,
-    updated: "2026-11-02",
-    models: { "claude-opus-6": { line: "opus", price: { input: 4, write5m: 5, write1h: 8, read: 0.2, output: 20 } } },
-    plans: {},
-    deciders: {},
-  };
-
-  const started = async (over: Record<string, string | undefined> = {}, models?: unknown, catalog?: unknown) => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", ...over });
-    if (models !== undefined) kit.setModels(models);
-    if (catalog !== undefined) kit.setCatalog(catalog);
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    return kit;
-  };
-  type Kit = Awaited<ReturnType<typeof started>>;
-  const report = async (kit: Kit) =>
-    (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" })).text as string;
-  async function turn(kit: Kit, id: string, text = "implement it") {
-    await kit.hooks.get("turn.start")!(kit.$, { text, turnId: id }, async (e: unknown) => e);
-    let sent: { model?: string; effort?: string } = {};
-    await collect(
-      kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string; effort: string }) => {
-        sent = e;
-        return answeredBy(e.model ?? "claude-opus-5-6");
-      }),
-    );
-    return sent;
-  }
-  afterEach(() => {
-    setOverlay(null);
-    setLadderModels(null);
-    setEffortSupport(null);
-    setSyncedWindows(null);
+describe("register: the router's address and key", () => {
+  test("go together in one request, to that address only", async () => {
+    const kit = load({ ROUTER_BASE_URL: "https://router.example/v1/" });
+    await kit.hooks.get("turn.start")!(kit.$, { text: "fix it", turnId: "r1" }, async (e: unknown) => e);
+    assert.equal(kit.fetches(), 1);
+    assert.equal(kit.asked()[0]!.url, "https://router.example/v1/decide");
+    assert.equal(kit.asked()[0]!.authorization, "Bearer test-key");
   });
 
-  test("without ANTHROPIC_API_KEY nothing is asked, and /jev says what to do", async () => {
-    const kit = await started({}, current());
-    assert.equal(kit.modelsFetches(), 0);
-    assert.match(await report(kit), /models\s+API list not queried \(no ANTHROPIC_API_KEY\)/);
+  test("a subagent's question says it is one", async () => {
+    const kit = load();
+    await kit.hooks.get("agent.spawn")!(kit.$, { prompt: "count the files", fork: false }, async () => ({ agentId: "a1" }));
+    assert.equal(kit.asked()[0]!.body.client, "Claude Code (subagent)");
+    assert.equal(kit.asked()[0]!.body.previous, undefined, "it starts an empty conversation");
   });
 
-  test("with a key the list is fetched once, from api.anthropic.com, with that key", async () => {
-    const kit = await started({ ANTHROPIC_API_KEY: "sk-ant-test" }, current());
-    assert.equal(kit.modelsFetches(), 1);
-    assert.equal(kit.modelsKeySent(), "sk-ant-test");
-    assert.match(await report(kit), /models\s+fetched\n/);
-  });
-
-  test("JEV_ROUTER_MODEL_SYNC=0 asks nothing", async () => {
-    const kit = await started({ ANTHROPIC_API_KEY: "sk-ant-test", JEV_ROUTER_MODEL_SYNC: "0" }, current());
-    assert.equal(kit.modelsFetches(), 0);
-    assert.match(await report(kit), /models\s+off \(JEV_ROUTER_MODEL_SYNC=0\)/);
-  });
-
-  test("a key that cannot go in a header is not sent", async () => {
-    const kit = await started({ ANTHROPIC_API_KEY: "sk bad\nkey" }, current());
-    assert.equal(kit.modelsFetches(), 0);
-  });
-
-  test("API adoption preserves another tier's catalog default", async () => {
-    const catalog = {
-      ...catalogWithOpus6,
-      defaults: { fable: "claude-fable-5-3" },
-      models: { ...catalogWithOpus6.models, "claude-fable-5-3": {
-        line: "fable", maxInputTokens: 1_000_000,
-        price: { input: 6, write5m: 7.5, write1h: 12, read: 0.15, output: 30 },
-      } },
+  test("/jev names the router and what is missing, never the key", async () => {
+    const jev = async (env: Record<string, string | undefined>) => {
+      const kit = load(env);
+      return (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" })).text as string;
     };
-    const kit = await started({ ANTHROPIC_API_KEY: "sk-ant-test", JEV_ROUTER_CATALOG: undefined }, withNewOpus(), catalog);
-    kit.setTier("fable", 0.99, 3);
-    assert.equal((await turn(kit, "catalog-fable")).model, "claude-fable-5-3");
-    // A fresh small context lets the API-discovered Opus through too.
-    kit.setContext(100);
-    kit.setTier("opus", 0.99, 3);
-    assert.equal((await turn(kit, "api-opus")).model, "claude-opus-6");
+    assert.match(await jev({}), /router\s+router\.example/);
+    assert.doesNotMatch(await jev({}), /test-key/);
+    assert.match(await jev({ ROUTER_API_KEY: undefined }), /router\s+NOT SET UP — ROUTER_API_KEY is not set/);
   });
+});
 
-  test("a newer opus with a price is the opus tier from the first turn, and later it is a switch like any other", async () => {
-    const kit = await started(
-      { ANTHROPIC_API_KEY: "k", JEV_ROUTER_CATALOG: undefined },
-      withNewOpus(),
-      catalogWithOpus6,
-    );
-    assert.match(await report(kit), /models\s+fetched · opus: claude-opus-5-6 → claude-opus-6/);
-    kit.setTier("opus", 0.95, 2);
-    // Nothing is warm yet, so the move to the new model has no cache to cost.
-    kit.setContext(null);
-    const sent1 = await turn(kit, "m1");
-    assert.equal(sent1.model, "claude-opus-6");
-    assert.equal(priceOfModel("claude-opus-6")?.output, 20);
-    // Mid-session, with a warm cache on the old model, moving costs a rewrite and the price check holds it.
-    const warm = await started({ ANTHROPIC_API_KEY: "k", JEV_ROUTER_CATALOG: undefined }, withNewOpus(), catalogWithOpus6);
-    warm.setTier("opus", 0.95, 2);
-    assert.equal((await turn(warm, "m1b")).model, "claude-opus-5-6");
-  });
-
-  test("a newer opus with no price is left alone, and /jev says it is out", async () => {
-    const kit = await started({ ANTHROPIC_API_KEY: "k" }, withNewOpus());
-    assert.match(await report(kit), /claude-opus-6 is out but has no price yet; staying on claude-opus-5-6/);
-    kit.setTier("opus", 0.95, 2);
-    assert.equal((await turn(kit, "m2")).model, "claude-opus-5-6");
-  });
-
-  test("an effort the model does not accept is not sent", async () => {
-    const data = current().data.map((m) =>
-      m.id === "claude-sonnet-5-6"
-        ? { ...m, capabilities: { effort: { supported: true, low: yes, medium: yes, high: yes, max: yes, xhigh: null } } }
-        : m,
-    );
-    const kit = await started({ ANTHROPIC_API_KEY: "k", JEV_ROUTER_CEILING: "max" }, { ...current(), data });
-    kit.setTier("sonnet", 0.95, 3);
-    const sent = await turn(kit, "m3");
-    assert.equal(sent.model, "claude-sonnet-5-6");
-    assert.equal(sent.effort, "high", "xhigh is not one of sonnet's levels");
-  });
-
-  test("a list that cannot be fetched leaves the built-in models and says so, without the key", async () => {
-    const kit = await started({ ANTHROPIC_API_KEY: "sk-ant-secret" }, "down");
-    const r = await report(kit);
-    assert.match(r, /models\s+none, the built-in tables answer · HTTP 401/);
-    assert.ok(!r.includes("sk-ant-secret"));
-    kit.setTier("opus", 0.95, 2);
-    assert.equal((await turn(kit, "m4")).model, "claude-opus-5-6");
-  });
+test("register: what version 1 left in the store is cleared at the first save", async () => {
+  const shared = { store: new Map<string, unknown>([["ledger:2026-12-30:old", []], ["catalog:v1", {}], ["models:v1", {}], ["session:other", { v: 1 }]]), id: "sess-V2" };
+  const kit = load(undefined, shared);
+  await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
+  await kit.hooks.get("turn.start")!(kit.$, { text: "fix it", turnId: "v1" }, async (e: unknown) => e);
+  assert.deepEqual([...shared.store.keys()].filter((k) => /^(ledger|catalog|models)/.test(k)), []);
+  assert.ok(shared.store.has("session:other"), "sessions are pruned by their own rule");
 });
 
 describe("register: what the engine's loader accepts (2026-10-21)", () => {
@@ -6089,439 +4796,6 @@ describe("register: what the engine's loader accepts (2026-10-21)", () => {
   });
 });
 
-describe("register: 2631-router and a chain of providers", () => {
-  const started = async (over: Record<string, string | undefined> = {}) => {
-    const kit = load({ JEV_ROUTER_STICKY: "1", ...over });
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    return kit;
-  };
-  type Kit = Awaited<ReturnType<typeof started>>;
-  const report = async (kit: Kit) =>
-    (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" })).text as string;
-  async function turn(kit: Kit, id: string) {
-    await kit.hooks.get("turn.start")!(kit.$, { text: "implement it", turnId: id }, async (e: unknown) => e);
-    let sent: { model?: string; effort?: string } = {};
-    const chunks = await collect(
-      kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string; effort: string }) => {
-        sent = e;
-        return answeredBy(e.model ?? "claude-opus-5-6");
-      }),
-    );
-    return { sent, text: chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join("") };
-  }
-
-  test("ROUTER_BASE_URL alone sets up 2631-router, and /jev says how its confidence is read", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example:8443" });
-    assert.match(await report(kit), /provider\s+router · ROUTER_BASE_URL is set · router · confidence read from probabilities/);
-  });
-
-  test("a 2631-router server that asks for no key is sent none, and is asked at its own address", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example:8443" });
-    kit.setTier("opus", 0.95, 2);
-    await turn(kit, "l1");
-    assert.deepEqual(kit.asked(), [{ url: "https://router.example:8443/v1/systemone", authorization: undefined }]);
-  });
-
-  test("ROUTER_API_KEY goes to 2631-router as a bearer token", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example", ROUTER_API_KEY: "router-secret" });
-    kit.setTier("opus", 0.95, 2);
-    await turn(kit, "l2");
-    assert.equal(kit.asked()[0]?.authorization, "Bearer router-secret");
-  });
-
-  test("the bar is read against probabilities, not the server's own confidence, and the line names 2631-router", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example" });
-    kit.setTier("sonnet", 0.95, 1, 0.9);
-    await turn(kit, "l3");
-    // The server's `confidence` says 0.99 on everything; from probabilities, 0.5 of 4 tiers is 33%.
-    kit.setTier("haiku", 0.5, 0, 0.9);
-    const t = await turn(kit, "l4");
-    assert.equal(t.sent.model, "claude-sonnet-5-6", "33% from probabilities does not clear a 75% bar");
-    assert.match(t.text, /kept sonnet: 2631-router 33% on haiku, needs 75%/);
-  });
-
-  test("high probabilities move the model, and the route line says 2631-router", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example" });
-    kit.setTier("sonnet", 0.95, 1, 0.9);
-    await turn(kit, "l5");
-    // 0.97 of 4 tiers -> (4 * 0.97 - 1) / 3 = 0.96 -> 96%.
-    kit.setTier("opus", 0.97, 2, 0.9);
-    const t = await turn(kit, "l6");
-    assert.equal(t.sent.model, "claude-opus-5-6");
-    assert.match(t.text, /opus · high · 2631-router 96%/);
-  });
-
-  test("a 2631-router failure names router in the reason", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example" });
-    kit.fail();
-    const t = await turn(kit, "l7");
-    assert.match(t.text, /not routed: router said HTTP 500/);
-  });
-
-  test("with a fallback list, a failing first provider hands the turn to the next", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "router,openrouter" });
-    kit.failHost("router.example");
-    kit.setTier("opus", 0.97, 2, 0.9);
-    const t = await turn(kit, "l8");
-    assert.deepEqual(kit.asked().map((a) => a.url), ["https://router.example/v1/systemone", "https://openrouter.ai/api/v1/systemone"]);
-    assert.equal(kit.asked()[1]?.authorization, "Bearer or-key");
-    assert.equal(kit.asked()[0]?.authorization, undefined, "the OpenRouter key never went to 2631-router");
-    assert.match(t.text, /opus · .* · Jev 97%/, "answered by Jev through OpenRouter, so it reads as Jev");
-    assert.match(await report(kit), /deciders\s+router, openrouter at once/);
-  });
-
-  test("JEV_ROUTER_PARALLEL=0 asks them one after another, as before", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "router,openrouter", JEV_ROUTER_PARALLEL: "0" });
-    kit.setTier("opus", 0.97, 2, 0.9);
-    await turn(kit, "l9");
-    assert.deepEqual(kit.asked().map((a) => a.url), ["https://router.example/v1/systemone"], "2631-router answered, so OpenRouter was never asked");
-    assert.match(await report(kit), /fallback\s+router → openrouter/);
-  });
-
-  test("asked at once, the first named wins when both answer", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "router,openrouter" });
-    kit.setTier("opus", 0.97, 2, 0.9);
-    const t = await turn(kit, "l10");
-    assert.equal(kit.asked().length, 2, "both were asked");
-    assert.match(t.text, /2631-router/, "the line names 2631-router, the first in the list");
-  });
-
-  /** The ledger's records in the kit's store. */
-  const ledgered = async (kit: Awaited<ReturnType<typeof started>>) => {
-    const store = (kit.$ as unknown as { store: { keys: () => Promise<string[]>; get: (k: string) => Promise<unknown> } }).store;
-    const out: Record<string, unknown>[] = [];
-    for (const k of (await store.keys()).filter((k) => k.startsWith("ledger:"))) out.push(...((await store.get(k)) as Record<string, unknown>[]));
-    return out;
-  };
-
-  test("with a stagger, a first provider that answers is the only one asked, and the ledger says so", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "router,openrouter", JEV_ROUTER_STAGGER_MS: "400" });
-    kit.setTier("opus", 0.97, 2, 0.9);
-    const t = await turn(kit, "l11");
-    assert.deepEqual(kit.asked().map((a) => a.url), ["https://router.example/v1/systemone"]);
-    assert.match(t.text, /2631-router/);
-    assert.match(await report(kit), /deciders\s+router, openrouter, each next one asked 400ms after the one before without an answer, or at once when it fails/);
-    const [e] = await ledgered(kit);
-    assert.deepEqual((e?.tries as { name: string; outcome: string }[]).map((x) => [x.name, x.outcome]), [["router", "won"], ["openrouter", "not asked"]]);
-  });
-
-  test("with a stagger, a failing first provider asks the next at once", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_PROVIDER: "router,openrouter", JEV_ROUTER_STAGGER_MS: "400" });
-    kit.failHost("router.example");
-    kit.setTier("opus", 0.97, 2, 0.9);
-    const t = await turn(kit, "l12");
-    assert.equal(kit.asked().length, 2);
-    assert.match(t.text, /Jev 97%/);
-    const [e] = await ledgered(kit);
-    assert.deepEqual((e?.tries as { name: string; outcome: string }[]).map((x) => [x.name, x.outcome]), [["router", "failed"], ["openrouter", "won"]]);
-  });
-
-  test("a named route without its key stops the setup and says which variable", async () => {
-    const kit = await started({ JEV_ROUTER_PROVIDER: "openrouter" });
-    assert.match(await report(kit), /provider\s+NOT SET UP — JEV_ROUTER_PROVIDER=openrouter but OPENROUTER_API_KEY is not set/);
-  });
-
-  test("an OpenRouter key alone routes nothing: it is not chosen by its key", async () => {
-    const kit = await started({ OPENROUTER_API_KEY: "or-key" });
-    assert.match(await report(kit), /provider\s+NOT SET UP/);
-    assert.equal(kit.asked().length, 0);
-  });
-
-  test("compaction by Jev needs TypeSafe direct, and says so for a router route", async () => {
-    const kit = await started({ ROUTER_BASE_URL: "https://router.example" });
-    assert.match(await report(kit), /compact\s+on, but the router route cannot score tool calls/);
-  });
-});
-
-describe("register: OpenRouter's Decisions API (2026-10-21)", () => {
-  const started = async (over: Record<string, string | undefined> = {}) => {
-    const kit = load({ JEV_ROUTER_STICKY: "1", JEV_ROUTER_PROVIDER: "openrouter", OPENROUTER_API_KEY: "or-key", ...over });
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    return kit;
-  };
-  type Kit = Awaited<ReturnType<typeof started>>;
-  const report = async (kit: Kit) =>
-    (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" })).text as string;
-  async function turn(kit: Kit, id: string) {
-    await kit.hooks.get("turn.start")!(kit.$, { text: "implement it", turnId: id }, async (e: unknown) => e);
-    let sent: { model?: string; effort?: string } = {};
-    const chunks = await collect(
-      kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string; effort: string }) => {
-        sent = e;
-        return answeredBy(e.model ?? "claude-opus-5-6");
-      }),
-    );
-    return { sent, text: chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join("") };
-  }
-
-  test("JEV_ROUTER_API=decisions asks /api/alpha/decisions with the same key and Jev 1.14", async () => {
-    const kit = await started({ JEV_ROUTER_API: "decisions" });
-    kit.setTier("opus", 0.95, 2);
-    await turn(kit, "d1");
-    assert.deepEqual(kit.asked(), [{ url: "https://openrouter.ai/api/alpha/decisions", authorization: "Bearer or-key" }]);
-    assert.match(await report(kit), /provider\s+openrouter · OPENROUTER_API_KEY is set · typesafe\/jev-1.14/);
-  });
-
-  test("without it the route is System One, as before", async () => {
-    const kit = await started();
-    kit.setTier("opus", 0.95, 2);
-    await turn(kit, "d2");
-    assert.equal(kit.asked()[0]?.url, "https://openrouter.ai/api/v1/systemone");
-  });
-
-  test("another decision model is named on the line, and read for its probabilities only", async () => {
-    const kit = await started({ JEV_ROUTER_API: "decisions", JEV_ROUTER_JEV_MODEL: "perplexity/pplx-decider-v1.2" });
-    // `confidence` says 0.5; the probabilities say 0.97 for opus, which is (4·0.97 − 1)/3 = 96%.
-    kit.setTier("sonnet", 0.95, 1, 0.9);
-    await turn(kit, "d3");
-    kit.setTier("opus", 0.97, 2, 0.9);
-    const t = await turn(kit, "d4");
-    assert.equal(t.sent.model, "claude-opus-5-6");
-    assert.match(t.text, /opus · .* · pplx-decider-v1\.2 96%/);
-  });
-
-  test("a model that is Jev is read as Jev, whichever route it comes through", async () => {
-    const kit = await started({ JEV_ROUTER_API: "decisions", JEV_ROUTER_JEV_MODEL: "typesafe/jev-1.13-20260917" });
-    kit.setTier("opus", 0.97, 2, 0.9);
-    const t = await turn(kit, "d5");
-    assert.match(t.text, /Jev 97%/);
-  });
-});
-
-describe("register: a bar for each decision model (2026-10-21)", () => {
-  const MS = { JEV_ROUTER_PROVIDER: "openrouter", OPENROUTER_API_KEY: "or-key", JEV_ROUTER_API: "decisions", JEV_ROUTER_JEV_MODEL: "microsoft/microsoft-decision-1", JEV_ROUTER_STICKY: "1" };
-  const started = async (over: Record<string, string | undefined> = {}, catalog?: unknown) => {
-    const kit = load({ ...MS, ...over });
-    if (catalog !== undefined) kit.setCatalog(catalog);
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    return kit;
-  };
-  type Kit = Awaited<ReturnType<typeof started>>;
-  const report = async (kit: Kit) => (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" })).text as string;
-  const jev = (kit: Kit, args: string) => kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args });
-  async function turn(kit: Kit, id: string) {
-    await kit.hooks.get("turn.start")!(kit.$, { text: "implement it", turnId: id }, async (e: unknown) => e);
-    let sent: { model?: string } = {};
-    const chunks = await collect(
-      kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string }) => {
-        sent = e;
-        return answeredBy(e.model ?? "claude-opus-5-6");
-      }),
-    );
-    return { sent, text: chunks.filter((c: { kind: string }) => c.kind === "text").map((c: { text: string }) => c.text).join("") };
-  }
-  // Sonnet first, then an answer for opus read from the probabilities as (4·0.7 − 1)/3 = 60%.
-  async function moveToOpus(kit: Kit) {
-    kit.setTier("sonnet", 0.95, 1, 0.9);
-    await turn(kit, "b1");
-    kit.setTier("opus", 0.7, 2, 0.9);
-    return turn(kit, "b2");
-  }
-  afterEach(() => setOverlay(null));
-
-  test("without a bar of its own the session's holds 60% under 75%", async () => {
-    const t = await moveToOpus(await started());
-    assert.equal(t.sent.model, "claude-sonnet-5-6");
-    assert.match(t.text, /kept sonnet: microsoft-decision-1 60% on opus, needs 75%/);
-  });
-
-  test("JEV_ROUTER_DECIDER_BARS gives that model its own, and /jev says so", async () => {
-    const kit = await started({ JEV_ROUTER_DECIDER_BARS: "microsoft-decision-1=0.5" });
-    const t = await moveToOpus(kit);
-    assert.equal(t.sent.model, "claude-opus-5-6");
-    assert.match(await report(kit), /bars\s+microsoft-decision-1 50% \(the bar above applies to any other\)/);
-  });
-
-  test("the catalog can set it for everyone, and a bar of your own for every decider keeps that out", async () => {
-    const catalog = { schema: 1, updated: "2026-10-21", models: {}, plans: {}, deciders: {}, bars: { "microsoft/microsoft-decision-1": 0.5 } };
-    const used = await started({ JEV_ROUTER_CATALOG: undefined }, catalog);
-    assert.equal((await moveToOpus(used)).sent.model, "claude-opus-5-6");
-    const yours = await started({ JEV_ROUTER_CATALOG: undefined, JEV_ROUTER_STICKY_CONFIDENCE: "0.8" }, catalog);
-    assert.equal((await moveToOpus(yours)).sent.model, "claude-sonnet-5-6", "you set a bar for all: the catalog's recommendation stays out");
-    const named = await started({ JEV_ROUTER_CATALOG: undefined, JEV_ROUTER_STICKY_CONFIDENCE: "0.8", JEV_ROUTER_DECIDER_BARS: "microsoft-decision-1=0.5" }, catalog);
-    assert.equal((await moveToOpus(named)).sent.model, "claude-opus-5-6", "a bar you name for the model is always yours");
-  });
-
-  test("/jev sticky is the person's word for every decider", async () => {
-    const kit = await started({ JEV_ROUTER_DECIDER_BARS: "microsoft-decision-1=0.5" });
-    await jev(kit, "sticky 0.9");
-    const t = await moveToOpus(kit);
-    assert.equal(t.sent.model, "claude-sonnet-5-6");
-    assert.doesNotMatch(await report(kit), /bars\s/);
-  });
-
-  test("with stickiness off there is no bar line", async () => {
-    const kit = await started({ JEV_ROUTER_DECIDER_BARS: "microsoft-decision-1=0.5", JEV_ROUTER_STICKY: "0" });
-    assert.doesNotMatch(await report(kit), /bars\s/);
-  });
-});
-
-describe("register: the ledger, verdicts and /jev stats (2026-10-25)", () => {
-  const started = async (over: Record<string, string | undefined> = {}) => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1", ...over });
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    return kit;
-  };
-  type Kit = Awaited<ReturnType<typeof started>>;
-  const jev = async (kit: Kit, args: string) =>
-    (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args })).text as string;
-  async function turn(kit: Kit, id: string, text = "implement it") {
-    await kit.hooks.get("turn.start")!(kit.$, { text, turnId: id }, async (e: unknown) => e);
-    await collect(kit.hooks.get("turn.step")!(kit.$, { turnId: id, index: 0 }, (e: { model: string }) => answeredBy(e.model ?? "claude-opus-5-6")));
-  }
-  const ledger = async (kit: Kit) => {
-    const store = (kit.$ as unknown as { store: { keys: () => Promise<string[]>; get: (k: string) => Promise<unknown> } }).store;
-    const out: Record<string, unknown>[] = [];
-    for (const k of (await store.keys()).filter((k) => k.startsWith("ledger:"))) out.push(...((await store.get(k)) as Record<string, unknown>[]));
-    return out;
-  };
-
-  test("a routed turn is kept with what Jev named, its tokens and its cost", async () => {
-    const kit = await started();
-    kit.setTier("opus", 0.95, 2);
-    await turn(kit, "g1", "refactor the parser");
-    const [e] = await ledger(kit);
-    assert.equal(e?.id, "g1");
-    assert.equal(e?.prompt, "refactor the parser");
-    assert.equal(e?.session, "sess-1");
-    assert.equal(e?.jev, "opus");
-    assert.equal(e?.tier, "opus");
-    assert.equal(e?.decider, "Jev");
-    assert.deepEqual(e?.tokens, { in: 1000, out: 3000, read: 9000, write: 0 });
-    assert.equal(typeof e?.cost, "number");
-  });
-
-  test("/jev right and /jev wrong label the last routed turn", async () => {
-    const kit = await started();
-    kit.setTier("opus", 0.95, 2);
-    await turn(kit, "g2", "rename foo to bar");
-    assert.match(await jev(kit, "wrong haiku"), /Labelled "rename foo to bar" \(this chat's last decided turn, just now\) haiku: Jev said opus\./);
-    assert.equal((await ledger(kit))[0]?.label, "haiku");
-    assert.match(await jev(kit, "right"), /and you agree/);
-    assert.equal((await ledger(kit))[0]?.label, "opus");
-    assert.match(await jev(kit, "wrong medium"), /Say which tier it should have run on/);
-  });
-
-  test("a verdict in one chat never labels another chat's turn on the same store", async () => {
-    // Before: the verdict went on the store's last decided turn, whoever's.
-    const store = new Map<string, unknown>();
-    const a = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_STICKY: "1" }, { store, id: "sess-A" });
-    await a.hooks.get("session.start")!(a.$, {}, async (e: unknown) => e);
-    a.setTier("opus", 0.95, 2);
-    await turn(a as Kit, "a1", "my request in chat A");
-    // Chat B is another Claude Code process on the same plugin store: its
-    // turn, decided after A's, lands as that process writes it.
-    const later = Date.now() + 1000;
-    store.set(ledgerKey(later, "sess-B"), [{ id: "b1", session: "sess-B", at: later, prompt: "Unrelated request in chat B", ms: 300, jev: "haiku", tier: "haiku", decider: "Jev" }]);
-    assert.match(await jev(a as Kit, "wrong haiku"), /Labelled "my request in chat A"/);
-    const all = await ledger(a as Kit);
-    assert.equal(all.find((e) => e.id === "a1")?.label, "haiku");
-    assert.equal(all.find((e) => e.id === "b1")?.label, undefined);
-  });
-
-  test("a verdict given while the reply streams survives the turn's usage", async () => {
-    // Before: the stop chunk wrote the turn's record from memory, without the label.
-    const kit = await started();
-    kit.setTier("opus", 0.95, 2);
-    await kit.hooks.get("turn.start")!(kit.$, { text: "fix the flaky test", turnId: "s1" }, async (e: unknown) => e);
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    async function* paused() {
-      yield { kind: "text", index: 0, text: "reply", ref: 1 };
-      await gate;
-      yield { kind: "stop", stopReason: "end_turn", usage: usage("claude-opus-5-6"), ref: 2 };
-      return { stopReason: "end_turn" };
-    }
-    const stream = collect(kit.hooks.get("turn.step")!(kit.$, { turnId: "s1", index: 0 }, paused));
-    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
-    assert.match(await jev(kit, "wrong sonnet"), /Labelled "fix the flaky test"/);
-    release();
-    await stream;
-    const [e] = await ledger(kit);
-    assert.equal(e?.label, "sonnet");
-    assert.deepEqual(e?.tokens, { in: 1000, out: 3000, read: 9000, write: 0 });
-  });
-
-  test("/jev stats says how many ledger writes the store refused", async () => {
-    const kit = await started();
-    kit.setTier("opus", 0.95, 2);
-    const store = (kit.$ as unknown as { store: { set: (k: string, v: unknown) => Promise<void> } }).store;
-    const set = store.set;
-    store.set = async (k, v) => {
-      if (k.startsWith("ledger:")) throw new Error("store over 4 MiB");
-      return set(k, v);
-    };
-    await turn(kit, "f1");
-    assert.match(await jev(kit, "stats"), /missing\s+2 ledger writes failed in this session \(store over 4 MiB\)/);
-  });
-
-  test("/jev stats counts the window, verdicts included", async () => {
-    const kit = await started();
-    kit.setTier("opus", 0.95, 2);
-    await turn(kit, "g3");
-    await turn(kit, "g4");
-    await jev(kit, "right");
-    const text = await jev(kit, "stats");
-    assert.match(text, /Last 7 days:/);
-    assert.match(text, /turns\s+2 — opus 2 \(100%\)/);
-    assert.match(text, /decided\s+2 by Jev 2/);
-    assert.match(text, /spent\s+\$[\d.]+ at list price; the same tokens on always sonnet/);
-    assert.match(text, /verdicts\s+1 labelled: 100% right/);
-    assert.match(await jev(kit, "stats 24h"), /Last 24 hours:/);
-    assert.match(await jev(kit, "stats forever"), /is not a window/);
-  });
-
-  test("JEV_ROUTER_LEDGER=0 keeps nothing and says so", async () => {
-    const kit = await started({ JEV_ROUTER_LEDGER: "0" });
-    kit.setTier("opus", 0.95, 2);
-    await turn(kit, "g5");
-    assert.deepEqual(await ledger(kit), []);
-    assert.match(await jev(kit, "stats"), /The ledger is off/);
-    assert.match(await jev(kit, "right"), /The ledger is off/);
-  });
-
-  test("the help names the new commands", async () => {
-    const kit = await started();
-    assert.match(await jev(kit, "nonsense"), /stats \[24h\|7d\|30d\], right, wrong <tier>/);
-  });
-});
-
-
-describe("register: wording per decision model (2026-10-25)", () => {
-  const started = async (over: Record<string, string | undefined> = {}) => {
-    const kit = load({ JEV_ROUTER_STICKY: "1", JEV_ROUTER_PROVIDER: "openrouter", OPENROUTER_API_KEY: "or-key", ...over });
-    await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
-    return kit;
-  };
-  type Kit = Awaited<ReturnType<typeof started>>;
-  const report = async (kit: Kit) => (await kit.hooks.get('command.run:{"command":"jev"}')!(kit.$, { args: "" })).text as string;
-  const ask = async (kit: Kit, id: string) => {
-    await kit.hooks.get("turn.start")!(kit.$, { text: "add a null check", turnId: id }, async (e: unknown) => e);
-    return kit.bodies().at(-1) as { questions: { tier: { criteria: Record<string, string>; instructions: string } } };
-  };
-
-  test("a model given its own wording is asked with it, and /jev says so", async () => {
-    const kit = await started({ JEV_ROUTER_JEV_MODEL: "microsoft/microsoft-decision-1", JEV_ROUTER_WORDING: "microsoft-decision-1=sonnet-wider" });
-    const body = await ask(kit, "w1");
-    assert.match(body.questions.tier.criteria.sonnet!, /^A contained change to existing code/);
-    assert.match(body.questions.tier.criteria.fable!, /^High complexity/, "a tier the wording leaves out keeps the router's text");
-    assert.match(await report(kit), /wording\s+microsoft\/microsoft-decision-1 asked with sonnet-wider/);
-  });
-
-  test("any other model keeps the router's wording", async () => {
-    const kit = await started({ JEV_ROUTER_WORDING: "microsoft-decision-1=sonnet-wider" });
-    const body = await ask(kit, "w2");
-    assert.match(body.questions.tier.criteria.sonnet!, /^Straightforward and minor/);
-    assert.doesNotMatch(await report(kit), /asked with/);
-  });
-
-  test("a name no wording has is said, and the router's own is used", async () => {
-    const kit = await started({ JEV_ROUTER_WORDING: "openrouter=bolder" });
-    const body = await ask(kit, "w3");
-    assert.match(body.questions.tier.criteria.sonnet!, /^Straightforward and minor/);
-    assert.match(await report(kit), /wording\s+unknown: bolder \(in neither the plugin nor the catalog/);
-  });
-});
 
 describe("register: display channels (AssistantMessage, ui.log fallback, prompt.context)", () => {
   const boot = async (
@@ -6529,7 +4803,7 @@ describe("register: display channels (AssistantMessage, ui.log fallback, prompt.
     surfaces: string[] = ["orca"],
     shared?: { store: Map<string, unknown>; id: string },
   ) => {
-    const kit = load({ AI_GATEWAY_API_KEY: "gw-key", JEV_ROUTER_DISPLAY: undefined, ...over }, shared);
+    const kit = load({ JEV_ROUTER_DISPLAY: undefined, ...over }, shared);
     kit.setSurfaces(surfaces);
     await kit.hooks.get("session.start")!(kit.$, {}, async (e: unknown) => e);
     return kit;
@@ -6563,7 +4837,7 @@ describe("register: display channels (AssistantMessage, ui.log fallback, prompt.
 
   test("auto mode on a UI surface leaves model text clean and draws route + summary via AssistantMessage", async () => {
     const kit = await boot();
-    kit.setTier("opus", 0.94, 2);
+    kit.setTier("opus");
     await kit.hooks.get("turn.start")!(kit.$, { text: "fix the bug", turnId: "d1" }, async (e: unknown) => e);
     const chunks = await collect(
       kit.hooks.get("turn.step")!(
@@ -6578,7 +4852,7 @@ describe("register: display channels (AssistantMessage, ui.log fallback, prompt.
     assert.deepEqual(kit.logs(), [], "ui.log is not used when AssistantMessage renders");
 
     const drawn = await renderAssistant(kit, { requestId: "msg-1", text: "reply", isFirstOfReply: true });
-    assert.match(drawn, /^> ✳️ opus · high · Jev 94% · \d+ms\n\n---\n\nreply\n\n```\nopus-5-6 ✓/);
+    assert.match(drawn, /^> ✳️ opus · high · score 2\.00 code · mobius-1 · \d+ms\n\n---\n\nreply\n\n```\nopus-5-6 ✓/);
     // Fallback timer was cancelled by AssistantMessage, so firing it does nothing.
     await kit.fireRenderFallback();
     assert.deepEqual(kit.logs(), []);
@@ -6587,7 +4861,7 @@ describe("register: display channels (AssistantMessage, ui.log fallback, prompt.
 
   test("multi-step reply puts route on the first text block and summary on the last", async () => {
     const kit = await boot();
-    kit.setTier("opus", 0.92, 2);
+    kit.setTier("opus");
     await kit.hooks.get("turn.start")!(kit.$, { text: "inspect and edit", turnId: "d2" }, async (e: unknown) => e);
     await collect(
       kit.hooks.get("turn.step")!(
@@ -6625,7 +4899,7 @@ describe("register: display channels (AssistantMessage, ui.log fallback, prompt.
   test("bound AssistantMessage decorations survive a reload/resume via snapshot", async () => {
     const shared = { store: new Map<string, unknown>(), id: "sess-deco" };
     const a = await boot({}, ["desktop"], shared);
-    a.setTier("sonnet", 0.89, 1);
+    a.setTier("sonnet", "medium");
     await a.hooks.get("turn.start")!(a.$, { text: "rename var", turnId: "r1" }, async (e: unknown) => e);
     await collect(
       a.hooks.get("turn.step")!(
@@ -6645,7 +4919,7 @@ describe("register: display channels (AssistantMessage, ui.log fallback, prompt.
 
   test("auto mode falls back to $.ui.log when AssistantMessage is never raised, and upgrades if it fires later", async () => {
     const kit = await boot({}, ["orca"]);
-    kit.setTier("opus", 0.91, 2);
+    kit.setTier("opus");
     await kit.hooks.get("turn.start")!(kit.$, { text: "hello", turnId: "f1" }, async (e: unknown) => e);
     const chunks = await collect(
       kit.hooks.get("turn.step")!(
@@ -6659,7 +4933,7 @@ describe("register: display channels (AssistantMessage, ui.log fallback, prompt.
 
     await kit.fireRenderFallback();
     assert.equal(kit.logs().length, 2, "logs route line and summary once");
-    assert.match(kit.logs()[0]!, /^✳️ opus · high · Jev 91%/);
+    assert.match(kit.logs()[0]!, /^✳️ opus · high · score 2\.00 code/);
     assert.match(kit.logs()[1]!, /^opus-5-6 ✓ high/);
     assert.match(await jev(kit), /announce\s+on, auto → ui\.log fallback \(AssistantMessage not raised on orca\)/);
 
@@ -6681,7 +4955,7 @@ describe("register: display channels (AssistantMessage, ui.log fallback, prompt.
 
   test("auto mode uses inline when no UI surface is attached (headless -p)", async () => {
     const kit = await boot({}, []);
-    kit.setTier("opus", 0.91, 2);
+    kit.setTier("opus");
     await kit.hooks.get("turn.start")!(kit.$, { text: "headless", turnId: "h1" }, async (e: unknown) => e);
     const chunks = await collect(
       kit.hooks.get("turn.step")!(

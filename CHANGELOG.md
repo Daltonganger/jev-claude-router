@@ -8,7 +8,43 @@
   into it.
 -->
 
-## Unreleased
+## 2.0.0 — 2027-01-02
+
+The plugin no longer decides; it asks. Your router makes the whole decision, by
+the same rules and settings as for every other program that uses it, and the
+plugin maps the level to a Claude model and guards what only Claude Code knows:
+plan, prompt cache, price and context window. **Needs a router that answers
+`POST /v1/decide`**, and two settings on each machine: `ROUTER_BASE_URL` and
+`ROUTER_API_KEY`.
+
+### Features
+
+- **One place for the decision.** Decision models, their keys, order, questions
+  and thresholds are set on the router. The route line shows its score, the kind
+  of question, and who gave it: `opus · high · score 2.04 code · mobius-1`.
+- **Fable is never chosen on Pro.** Not by the router, not by "use fable" in a
+  prompt, not with `/jev tiers on fable`, and not by a subagent that names it.
+  An unset or unknown `JEV_ROUTER_PLAN` now means Pro.
+- **A short "yes" is judged with the work it answers.** It goes to the router
+  with the tier and effort the conversation runs on, in any language, where a
+  list of English go-aheads used to skip the question.
+- **A third of the settings.** 11 of 33 variables are left; the README lists
+  them all.
+
+### Removed
+
+- The provider routes of its own (TypeSafe, Vercel AI Gateway, vLLM, OpenCode,
+  OpenCode Go, CommandCode, OpenRouter), asking several at once or in turn, and
+  every variable that set them, `JEV_ROUTER_PROVIDER` first.
+- The confidence bars with `/jev sticky`: the router holds a conversation with a
+  margin around its thresholds.
+- Compaction by Jev with `/jev compact`. Claude Code's own compaction is left alone.
+- The local ledger with `/jev stats`, `/jev right` and `/jev wrong`: the router
+  keeps the history. The first save deletes the old records from the plugin store.
+- `catalog.json` and the Models API sync. A new model is a change in two tables.
+- The temporary plan offers, and the bench for decision models.
+
+## After 1.2.0, on main without a number
 
 ### Features
 

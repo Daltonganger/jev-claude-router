@@ -1,19 +1,19 @@
-// Counts the engine calls one turn costs, with a fake engine and Jev
-// answering instantly, so what is left is the plugin's own overhead:
+// Counts the engine calls one turn costs, with a fake engine and a
+// router answering instantly, so what is left is the plugin's own overhead:
 //   npm run bench-overhead
 // A turn here is a prompt, 20 tool-using steps of 40 text pieces each, and
 // a final step, on a session with 20 turns of history behind it.
 import { register } from "../hooks/register.ts";
 
-// LAG_MS adds a delay to every engine call and JEV_MS to the Jev call, to
-// show wall time rather than call counts: LAG_MS=1 JEV_MS=300 npm run bench-overhead
+// LAG_MS adds a delay to every engine call and ROUTER_MS to the router call, to
+// show wall time rather than call counts: LAG_MS=1 ROUTER_MS=300 npm run bench-overhead
 const LAG_MS = Number(process.env.LAG_MS ?? 0);
-const JEV_MS = Number(process.env.JEV_MS ?? 0);
+const ROUTER_MS = Number(process.env.ROUTER_MS ?? 0);
 const lag = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : undefined);
 const counts: Record<string, number> = {};
 const tick = async (k: string) => {
   counts[k] = (counts[k] ?? 0) + 1;
-  await lag(k === "jev" ? JEV_MS : LAG_MS);
+  await lag(k === "router" ? ROUTER_MS : LAG_MS);
 };
 const store = new Map<string, unknown>();
 let bytesWritten = 0;
@@ -25,18 +25,18 @@ const on = (name: string, a: unknown, b?: unknown) => {
 };
 register(on as never);
 
-const env: Record<string, string> = { AI_GATEWAY_API_KEY: "k" };
+const env: Record<string, string> = { ROUTER_BASE_URL: "https://router.example", ROUTER_API_KEY: "k" };
 const $ = {
   env: { get: async (k: string) => (await tick("env.get"), env[k]) },
-  clock: { sleep: () => new Promise<never>(() => {}) },
+  clock: { sleep: () => new Promise<never>(() => {}), every: () => ({ cancel: () => {} }) },
   http: {
     fetch: async () => (
-      await tick("jev"),
+      await tick("router"),
       {
         ok: true,
         status: 200,
         headers: {},
-        text: JSON.stringify({ answers: { tier: { type: "choice", choice: "opus", confidence: 0.9 }, effort: { type: "score", score: 2, confidence: 0.8 } } }),
+        text: JSON.stringify({ level: 2, score: 2.04, domain: "code", effort: "high", held: null, decider: "mobius-1", failed: null, ms: 1 }),
       }
     ),
   },
@@ -56,13 +56,14 @@ const $ = {
     id: async () => (await tick("session.id"), "bench"),
     surface: async () => "test",
     surfaces: async () => (await tick("session.surfaces"), ["test"]),
-    model: async () => (await tick("session.model"), "claude-opus-5-5"),
+    model: async () => (await tick("session.model"), "claude-opus-5-6"),
     usage: async () => (await tick("session.usage"), { context: { tokens: 150_000 } }),
   },
+  ui: { invalidate: () => {}, log: () => {} },
   agent: { list: async () => (await tick("agent.list"), []) },
 };
 
-const usage = { model: "claude-opus-5-5", input_tokens: 100, output_tokens: 300, cache_read_input_tokens: 150_000, cache_creation_input_tokens: 0 };
+const usage = { model: "claude-opus-5-6", input_tokens: 100, output_tokens: 300, cache_read_input_tokens: 150_000, cache_creation_input_tokens: 0 };
 async function* step(pieces: number, stopReason: string) {
   const text = "Working on it. ".repeat(pieces);
   for (let i = 0; i < pieces; i++) yield { kind: "text", index: 0, text: text.slice(i * 15, i * 15 + 15), ref: i + 1 };
@@ -88,6 +89,6 @@ bytesWritten = 0;
 const t0 = performance.now();
 await turn("measured", 20, 40);
 const ms = performance.now() - t0;
-console.log(`one turn, 21 steps, 840 text pieces: ${ms.toFixed(1)}ms in the plugin (turn.start ${startMs.toFixed(1)}ms; engine lag ${LAG_MS}ms/call, Jev ${JEV_MS}ms)`);
+console.log(`one turn, 21 steps, 840 text pieces: ${ms.toFixed(1)}ms in the plugin (turn.start ${startMs.toFixed(1)}ms; engine lag ${LAG_MS}ms/call, router ${ROUTER_MS}ms)`);
 console.log(`store bytes written: ${(bytesWritten / 1024).toFixed(1)}k`);
 for (const [k, v] of Object.entries(counts).sort((a, b) => b[1] - a[1])) console.log(`  ${String(v).padStart(5)}  ${k}`);

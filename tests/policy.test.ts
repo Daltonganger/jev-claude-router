@@ -3,297 +3,117 @@ import { afterEach, describe, test } from "node:test";
 
 import {
   asAsked,
-  barFor,
-  barsOf,
   capTo,
   ceilingAt,
   ceilingOf,
-  confidenceFrom,
-  DEFAULT_CEILING,
-  DEFAULT_STICKY_CONFIDENCE,
   decisionOf,
-  EFFORT_CRITERIA,
+  DEFAULT_CEILING,
   EFFORTS,
   effortNamed,
-  effortOf,
   excludedTiers,
   FIRST_TURN_EFFORT,
   firstTurnEffort,
   forcedDecision,
-  holdsSonnetEffort,
-  isContinuation,
   MODEL_OF,
   offeredTiers,
+  overrideAllowedOf,
   parseOverride,
-  skipsRouter,
-  activeOffers,
-  nextOfferChange,
-  PLAN_EXCLUDES,
-  PLAN_OFFERS,
-  planExclusions,
   planOf,
-  planOfferNote,
-  setEffortSupport,
-  setLadderModels,
-  withoutOlderModels,
-  supportedEffort,
-  stickyDecision,
-  stickyOf,
-  SUBAGENT_CONFIDENCE,
-  subagentDecision,
-  thresholdOf,
+  priceCheckOf,
+  priceHold,
+  skipsRouter,
   TIERS,
-  UPGRADE_CONFIDENCE,
-  UPGRADE_CONTEXT_TOKENS,
-  upgradeBar,
+  UPGRADE_MAX_USD,
+  upgradeMaxOf,
   withCeiling,
   type Decision,
   type Effort,
-  upgradeMaxOf,
-  UPGRADE_MAX_USD,
 } from "../hooks/policy.ts";
 import { switchVerdict } from "../hooks/pricing.ts";
+import type { Answer } from "../hooks/router.ts";
 
-const choice = (name: string, confidence = 0.9) => ({
-  tier: { type: "choice", choice: name, confidence },
-  effort: { type: "score", score: 2 },
+const at = (tier: Decision["tier"], effort: Effort = "low"): Decision => ({ tier, model: MODEL_OF[tier], effort });
+const answer = (over: Partial<Answer> = {}): Answer => ({
+  tier: "opus",
+  score: 1.8,
+  domain: "code",
+  effort: "high",
+  held: null,
+  decider: "mobius-1",
+  failed: null,
+  ...over,
 });
 
-describe("policy", () => {
-  test("a tier Jev picked becomes that tier’s model id", () => {
-    const d = decisionOf(choice("fable"));
-    assert.equal(d?.tier, "fable");
-    assert.equal(d?.model, "claude-fable-5-2");
+describe("the router's answer as a decision", () => {
+  test("the level's model and effort, with what it was decided on", () => {
+    assert.deepEqual(decisionOf(answer()), { ...at("opus", "high"), score: 1.8, domain: "code", decider: "mobius-1" });
+    for (const tier of TIERS) assert.match(MODEL_OF[tier], /^claude-(haiku|sonnet|opus|fable)-/);
   });
 
-  test("a confidence outside 0..1 is clamped, not passed through", () => {
-    // persist.ts's unpack validation rejects a Decision whose confidence is
-    // outside 0..1, so a provider that ever sent one out of range would
-    // route live on it and then have the whole Decision silently dropped
-    // the moment the session reloads. Clamped here so that can't happen.
-    assert.equal(decisionOf(choice("opus", 1.4))?.confidence, 1);
-    assert.equal(decisionOf(choice("opus", -0.2))?.confidence, 0);
-    const highEffort = decisionOf({
-      tier: { type: "choice", choice: "opus", confidence: 0.9 },
-      effort: { type: "score", score: 2, confidence: 85 },
-    });
-    assert.equal(highEffort?.effortConfidence, 1);
-    const lowEffort = decisionOf({
-      tier: { type: "choice", choice: "opus", confidence: 0.9 },
-      effort: { type: "score", score: 2, confidence: -5 },
-    });
-    assert.equal(lowEffort?.effortConfidence, 0);
+  test("why it stayed, or why there is no score, comes along", () => {
+    assert.equal(decisionOf(answer({ held: "short follow-up" })).stayed, "short follow-up");
+    const none = decisionOf(answer({ score: null, domain: null, decider: null, effort: null, failed: "vllm: HTTP 429" }), at("opus", "xhigh"));
+    assert.deepEqual(none, { ...at("opus", "xhigh"), failed: "vllm: HTTP 429" }, "at the effort the conversation runs");
+    assert.equal(decisionOf(answer({ effort: null })).effort, "medium", "nothing running");
   });
 
-  test("every tier maps to a model id the engine knows", () => {
-    for (const tier of TIERS) {
-      assert.match(MODEL_OF[tier], /^claude-(haiku|sonnet|opus|fable)-/);
-    }
+  test("a named tier needs no answer, and runs at medium", () => {
+    assert.deepEqual(forcedDecision("sonnet"), { ...at("sonnet", "medium"), forced: true });
+  });
+});
+
+describe("the tiers on offer", () => {
+  test("Pro leaves out Fable, whatever is turned off; Max and API cover every tier", () => {
+    assert.deepEqual(offeredTiers([], "pro"), ["haiku", "sonnet", "opus"]);
+    assert.deepEqual(offeredTiers([], "max"), [...TIERS]);
+    assert.deepEqual(offeredTiers([], "api"), [...TIERS]);
+    assert.deepEqual(offeredTiers(["haiku"], "pro"), ["sonnet", "opus"]);
+    assert.deepEqual(offeredTiers(["haiku", "sonnet", "opus"], "pro"), ["haiku", "sonnet", "opus"], "never Fable as what is left");
   });
 
-  test("a score rounds to the nearest effort level", () => {
-    assert.equal(effortOf(0), "low");
-    assert.equal(effortOf(2.4), "high");
-    assert.equal(effortOf(2.6), "xhigh");
-    assert.equal(effortOf(4), "max");
+  test("only max and api are another plan than Pro", () => {
+    for (const raw of [undefined, "", "pro", "PRO", "team", "maximum"]) assert.equal(planOf(raw), "pro", String(raw));
+    assert.equal(planOf(" Max "), "max");
+    assert.equal(planOf("API"), "api");
   });
 
-  test("a score outside the ladder clamps instead of throwing", () => {
-    assert.equal(effortOf(-3), "low");
-    assert.equal(effortOf(99), "max");
-  });
-
-  test("a missing or unusable score falls back to medium", () => {
-    assert.equal(effortOf(undefined), "medium");
-    assert.equal(effortOf(Number.NaN), "medium");
-    assert.equal(effortOf("high"), "medium");
-  });
-
-  test("a tier that was not offered is refused", () => {
-    const offered = offeredTiers(excludedTiers("fable"));
-    assert.equal(decisionOf(choice("fable"), offered), null);
-    assert.equal(decisionOf(choice("opus"), offered)?.tier, "opus");
-  });
-
-  test("excluding every tier falls back to the full ladder", () => {
-    const offered = offeredTiers(excludedTiers("haiku,sonnet,opus,fable"));
-    assert.deepEqual(offered, [...TIERS]);
-  });
-
-  test("an unknown name in the exclude list is ignored", () => {
+  test("turning every tier off turns none off, and an unknown name is ignored", () => {
+    assert.deepEqual(offeredTiers(excludedTiers("haiku,sonnet,opus,fable"), "max"), [...TIERS]);
     assert.deepEqual([...excludedTiers("fable, nonsense")], ["fable"]);
     assert.deepEqual([...excludedTiers(undefined)], []);
   });
-
-  test("malformed answers give no decision rather than a wrong one", () => {
-    assert.equal(decisionOf(null), null);
-    assert.equal(decisionOf({}), null);
-    assert.equal(decisionOf({ tier: { type: "score", score: 1 } }), null);
-    assert.equal(decisionOf({ tier: { type: "choice" } }), null);
-    assert.equal(
-      decisionOf({ tier: { type: "choice", choice: "gpt-5" } }),
-      null,
-    );
-  });
-
-  test("a missing confidence reads as no confidence, not as certainty", () => {
-    const d = decisionOf({ tier: { type: "choice", choice: "opus" } });
-    assert.equal(d?.confidence, 0);
-  });
 });
 
-describe("sticky routing", () => {
-  const at = (
-    tier: string,
-    effort: Effort = "high",
-    confidence = 0.9,
-  ): Decision => ({
-    tier: tier as Decision["tier"],
-    model: MODEL_OF[tier as Decision["tier"]],
-    effort,
-    confidence,
+describe("a switch held for its price", () => {
+  const dear = switchVerdict("fable", "haiku", 200_000, 1500);
+  const cheap = switchVerdict("fable", "haiku", 2_000, 1500);
+
+  test("one that does not pay stays, and says what it would have cost", () => {
+    // 200k of context: haiku's cold write plus the return to fable dwarf the output saved.
+    const held = priceHold({ ...at("haiku"), score: 0.2, decider: "mobius-1" }, at("fable", "high"), dear);
+    assert.deepEqual(held, {
+      ...at("fable", "low"),
+      score: 0.2,
+      decider: "mobius-1",
+      held: "haiku",
+      heldModel: MODEL_OF.haiku,
+      heldCost: { stay: dear.stay, go: dear.go },
+    });
   });
 
-  test("on by default; opt out with 0/false/off", () => {
-    assert.equal(stickyOf(undefined), true);
-    assert.equal(stickyOf(""), true);
-    assert.equal(stickyOf("0"), false);
-    assert.equal(stickyOf("false"), false);
+  test("one that pays goes through, and so does one nothing is known about", () => {
+    assert.deepEqual(priceHold(at("haiku"), at("fable"), cheap), at("haiku"));
+    assert.deepEqual(priceHold(at("haiku"), at("fable"), null), at("haiku"));
+    assert.deepEqual(priceHold(at("haiku"), null, dear), at("haiku"));
   });
 
-  test("the flag is set the ways people actually set flags", () => {
-    for (const on of ["1", "true", "TRUE", "yes", "on", " 1 "]) {
-      assert.equal(stickyOf(on), true, on);
-    }
+  test("a tier that is not offered is never held to", () => {
+    assert.deepEqual(priceHold(at("haiku"), at("fable"), dear, offeredTiers([], "pro")), at("haiku"));
   });
 
-  test("the bar has a default and takes one from the environment", () => {
-    assert.equal(thresholdOf(undefined), DEFAULT_STICKY_CONFIDENCE);
-    assert.equal(thresholdOf("0.6"), 0.6);
-    assert.equal(thresholdOf("60"), 0.6, "a percentage is read as one");
-  });
-
-  test("an unusable bar falls back rather than pinning every turn", () => {
-    assert.equal(thresholdOf("nonsense"), DEFAULT_STICKY_CONFIDENCE);
-    assert.equal(thresholdOf("-1"), DEFAULT_STICKY_CONFIDENCE);
-    assert.equal(thresholdOf("0"), DEFAULT_STICKY_CONFIDENCE);
-    assert.equal(thresholdOf("101"), DEFAULT_STICKY_CONFIDENCE);
-  });
-
-  test("the first turn of a session has nothing to hold to", () => {
-    const d = stickyDecision(at("haiku", "low", 0.2), null, 0.75);
-    assert.equal(d.tier, "haiku");
-    assert.equal(d.held, undefined);
-  });
-
-  test("a shaky switch is held on the previous tier", () => {
-    const d = stickyDecision(at("haiku", "low", 0.6), at("fable"), 0.75);
-    assert.equal(d.tier, "fable");
-    assert.equal(d.model, MODEL_OF.fable);
-    assert.equal(
-      d.held,
-      "haiku",
-      "what Jev wanted is kept, for the route line",
-    );
-  });
-
-  test("a held switch keeps Jev’s effort confidence for Sonnet gating", () => {
-    const fresh = {
-      ...at("haiku", "high", 0.4),
-      effortConfidence: 0.95,
-    };
-    const d = stickyDecision(fresh, at("sonnet", "low"), 0.75);
-    assert.equal(d.tier, "sonnet");
-    assert.equal(d.effortConfidence, 0.95);
-    assert.equal(
-      holdsSonnetEffort(d, at("sonnet", "low"), 0.75),
-      false,
-      "high effort confidence must still clear the bar after a tier hold",
-    );
-  });
-
-  test("a confident switch goes through", () => {
-    const d = stickyDecision(at("haiku", "low", 0.8), at("fable"), 0.75);
-    assert.equal(d.tier, "haiku");
-    assert.equal(d.held, undefined);
-  });
-
-  test("confidence exactly at the bar switches, so the bar is a minimum", () => {
-    assert.equal(
-      stickyDecision(at("haiku", "low", 0.75), at("fable"), 0.75).tier,
-      "haiku",
-    );
-  });
-
-  test("effort still moves on a held turn, since it costs no cache", () => {
-    const d = stickyDecision(at("haiku", "low", 0.6), at("fable", "max"), 0.75);
-    assert.equal(d.tier, "fable");
-    assert.equal(d.effort, "low", "the new effort, on the old model");
-  });
-
-  test("the confidence kept is Jev’s own, not the one it cleared", () => {
-    assert.equal(
-      stickyDecision(at("haiku", "low", 0.6), at("fable"), 0.75).confidence,
-      0.6,
-    );
-  });
-
-  test("staying on the same tier is never a hold, however shaky", () => {
-    const d = stickyDecision(at("fable", "low", 0.1), at("fable", "max"), 0.75);
-    assert.equal(d.tier, "fable");
-    assert.equal(d.effort, "low");
-    assert.equal(d.held, undefined);
-  });
-});
-
-
-describe("a bare go-ahead", () => {
-  test("is recognised in the forms people type, punctuation and case aside", () => {
-    for (const text of [
-      "yes",
-      "y",
-      "Yes.",
-      "ok!",
-      "OK",
-      "okay",
-      "go ahead",
-      "Go ahead.",
-      "go ahead,",
-      "yes,",
-      "ok,",
-      "sure,",
-      "yes?",
-      "continue",
-      "proceed",
-      "do it",
-      "let's do it",
-      "yes please",
-      "sounds good",
-      "lgtm",
-      "  sure  ",
-    ]) {
-      assert.equal(isContinuation(text), true, JSON.stringify(text));
-    }
-  });
-
-  test("anything that carries a task is not one", () => {
-    for (const text of [
-      "yes, and also fix the test",
-      "ok do something else",
-      "continue with the migration",
-      "go to the next file",
-      "use opus",
-      "rename foo to bar",
-      "no",
-      "k",
-      "go",
-      "next",
-      "approved",
-      "",
-      "   ",
-    ]) {
-      assert.equal(isContinuation(text), false, JSON.stringify(text));
-    }
+  test("the same model in the session's own spelling is no switch", () => {
+    const running = { ...at("opus"), model: "claude-opus-5-6[1m]" };
+    assert.deepEqual(priceHold(at("opus", "high"), running, null), { ...running, effort: "high" });
   });
 });
 
@@ -405,7 +225,6 @@ describe("a tier named in the prompt", () => {
       "opus",
     );
     assert.equal(parseOverride("I don’t want to use haiku"), null); // U+2019
-    assert.equal(isContinuation("let’s do it"), true); // U+2019
     assert.equal(parseOverride("Stop what you are doing and use opus"), "opus");
     assert.equal(parseOverride("Never mind. Use opus."), "opus");
     assert.equal(
@@ -446,7 +265,7 @@ describe("a tier named in the prompt", () => {
   });
 
   test("a tier the environment excluded cannot be named back in", () => {
-    const offered = offeredTiers(excludedTiers("fable"));
+    const offered = offeredTiers(excludedTiers("fable"), "max");
     assert.equal(parseOverride("use fable", offered), null);
     assert.equal(parseOverride("use opus", offered), "opus");
   });
@@ -457,156 +276,11 @@ describe("a tier named in the prompt", () => {
     assert.equal(parseOverride(""), null);
   });
 
-  test("a forced decision takes the tier and keeps Jev’s effort", () => {
-    const fresh = decisionOf({
-      tier: { type: "choice", choice: "haiku", confidence: 0.43 },
-      effort: { type: "score", score: 3, confidence: 0.6 },
-    });
-    const d = forcedDecision("opus", fresh);
-    assert.equal(d.tier, "opus");
-    assert.equal(d.model, MODEL_OF.opus);
-    assert.equal(d.effort, "xhigh");
-    assert.equal(d.confidence, 0.43, "Jev’s number, not a made-up 1.0");
-    assert.equal(d.forced, true);
-  });
-
-  test("a forced decision needs no answer from Jev at all", () => {
-    const d = forcedDecision("sonnet", null);
-    assert.equal(d.tier, "sonnet");
-    assert.equal(d.effort, "medium");
-    assert.equal(d.confidence, 0);
-  });
-});
-
-describe("effort on Sonnet", () => {
-  const on = (
-    tier: string,
-    effort: Effort,
-    effortConfidence: number,
-  ): Decision => ({
-    tier: tier as Decision["tier"],
-    model: MODEL_OF[tier as Decision["tier"]],
-    effort,
-    confidence: 0.9,
-    effortConfidence,
-  });
-  /** The same decision on Sonnet 5, whose effort change restarts the cache. */
-  const sonnet5 = (d: Decision): Decision => ({ ...d, model: "claude-sonnet-5" });
-
-  test("the effort answer’s own confidence is read, not the tier’s", () => {
-    const d = decisionOf({
-      tier: { type: "choice", choice: "sonnet", confidence: 0.81 },
-      effort: { type: "score", score: 2.49, confidence: 0.49 },
-    });
-    assert.equal(d?.confidence, 0.81);
-    assert.equal(d?.effortConfidence, 0.49);
-  });
-
-  test("an answer without one reads as no confidence", () => {
-    const d = decisionOf({ tier: { type: "choice", choice: "sonnet" } });
-    assert.equal(d?.effortConfidence, 0);
-  });
-
-  test("a shaky effort change while staying on Sonnet is held", () => {
-    assert.equal(
-      holdsSonnetEffort(on("sonnet", "high", 0.49), sonnet5(on("sonnet", "low", 0.9)), 0.75),
-      true,
-    );
-  });
-
-  test("on Sonnet 5.5 the same change is not held: its effort change keeps the cache", () => {
-    assert.equal(
-      holdsSonnetEffort(on("sonnet", "high", 0.49), on("sonnet", "low", 0.9), 0.75),
-      false,
-    );
-    assert.equal(on("sonnet", "low", 0.9).model, "claude-sonnet-5-6");
-  });
-
-  test("held in both directions: a rise would ratchet a stretch upward", () => {
-    assert.equal(
-      holdsSonnetEffort(on("sonnet", "low", 0.49), sonnet5(on("sonnet", "high", 0.9)), 0.75),
-      true,
-    );
-  });
-
-  test("a confident change goes through, and the bar is a minimum", () => {
-    assert.equal(
-      holdsSonnetEffort(on("sonnet", "high", 0.8), on("sonnet", "low", 0.9), 0.75),
-      false,
-    );
-    assert.equal(
-      holdsSonnetEffort(on("sonnet", "high", 0.75), on("sonnet", "low", 0.9), 0.75),
-      false,
-    );
-  });
-
-  test("the same effort is nothing to hold", () => {
-    assert.equal(
-      holdsSonnetEffort(on("sonnet", "high", 0.1), on("sonnet", "high", 0.9), 0.75),
-      false,
-    );
-  });
-
-  test("only Sonnet: the other tiers take effort per request for free", () => {
-    assert.equal(
-      holdsSonnetEffort(on("opus", "high", 0.1), on("opus", "low", 0.9), 0.75),
-      false,
-    );
-    assert.equal(
-      holdsSonnetEffort(on("haiku", "high", 0.1), on("haiku", "low", 0.9), 0.75),
-      false,
-    );
-  });
-
-  test("a turn arriving on Sonnet from elsewhere is a model switch, not this", () => {
-    assert.equal(
-      holdsSonnetEffort(on("sonnet", "high", 0.1), on("opus", "low", 0.9), 0.75),
-      false,
-    );
-    assert.equal(holdsSonnetEffort(on("sonnet", "high", 0.1), null, 0.75), false);
-  });
-});
-
-describe("a subagent’s decision", () => {
-  const fresh = (confidence: number): Decision => ({
-    tier: "haiku",
-    model: MODEL_OF.haiku,
-    effort: "low",
-    confidence,
-  });
-
-  test("goes through at the bar and above", () => {
-    assert.equal(subagentDecision(fresh(SUBAGENT_CONFIDENCE))?.tier, "haiku");
-    assert.equal(subagentDecision(fresh(0.98))?.tier, "haiku");
-  });
-
-  test("is dropped below it, leaving the spawn on its own model", () => {
-    assert.equal(subagentDecision(fresh(0.22)), null);
-    assert.equal(subagentDecision(null), null);
-  });
-
-  test("the bar is the one measured to split specified from vague tasks", () => {
-    assert.equal(SUBAGENT_CONFIDENCE, 0.5);
-  });
 });
 
 describe("the effort ceiling", () => {
-  const at = (tier: Decision["tier"], effort: Effort): Decision => ({
-    tier,
-    model: MODEL_OF[tier],
-    effort,
-    confidence: 0.9,
-  });
-
   test("the engine has five efforts and so does the ladder", () => {
     assert.deepEqual(EFFORTS, ["low", "medium", "high", "xhigh", "max"]);
-    assert.equal(EFFORT_CRITERIA.length, EFFORTS.length);
-  });
-
-  test("a score past the top level is the top level, not a rung the API lacks", () => {
-    assert.equal(effortOf(4.4), "max");
-    assert.equal(effortOf(5), "max");
-    assert.equal(effortOf(9), "max");
   });
 
   test("the default ceiling is xhigh on every tier, matching the engine's own default", () => {
@@ -637,7 +311,7 @@ describe("the effort ceiling", () => {
     });
   });
 
-  test("what Jev asks for above the ceiling is capped, and kept", () => {
+  test("what the router asks for above the ceiling is capped, and kept", () => {
     const capped = capTo(at("fable", "max"), ceilingAt("medium"));
     assert.equal(capped.effort, "medium");
     assert.equal(capped.cappedEffort, "max");
@@ -664,143 +338,8 @@ describe("the effort ceiling", () => {
   });
 });
 
-describe("confidence from probabilities", () => {
-  test("TypeSafe’s worked example: 0.85 / 0.15 / 0 reads 0.78", () => {
-    const c = confidenceFrom({ haiku: 0.85, sonnet: 0.15, opus: 0 }, 3);
-    // Their page prints 0.78; the value is exactly 0.775.
-    assert.ok(Math.abs(c - 0.775) < 1e-9, `got ${c}`);
-  });
-
-  test("all the mass on one tier is 1; an even spread is 0", () => {
-    assert.equal(
-      confidenceFrom({ haiku: 1, sonnet: 0, opus: 0, fable: 0 }, 4),
-      1,
-    );
-    assert.equal(
-      confidenceFrom({ haiku: 0.25, sonnet: 0.25, opus: 0.25, fable: 0.25 }, 4),
-      0,
-    );
-  });
-
-  test("nothing to read from is 0, never NaN", () => {
-    assert.equal(confidenceFrom(undefined, 4), 0);
-    assert.equal(confidenceFrom({}, 4), 0);
-  });
-
-  test("a provider that sends probabilities but no confidence still gets one", () => {
-    const d = decisionOf({
-      tier: {
-        type: "choice",
-        choice: "opus",
-        probabilities: { haiku: 0.02, sonnet: 0.08, opus: 0.9, fable: 0 },
-      },
-      effort: { type: "score", score: 2 },
-    });
-    assert.equal(d?.tier, "opus");
-    assert.equal(Math.round((d?.confidence ?? 0) * 100), 87);
-    assert.deepEqual(d?.probabilities, {
-      haiku: 0.02,
-      sonnet: 0.08,
-      opus: 0.9,
-      fable: 0,
-    });
-  });
-
-  test("the provider’s own confidence wins when it sends one", () => {
-    const d = decisionOf({
-      tier: {
-        type: "choice",
-        choice: "opus",
-        confidence: 0.5,
-        probabilities: { opus: 0.99, haiku: 0.01 },
-      },
-      effort: { type: "score", score: 2 },
-    });
-    assert.equal(d?.confidence, 0.5);
-  });
-
-  test("probabilities for tiers not offered are dropped", () => {
-    const d = decisionOf(
-      {
-        tier: {
-          type: "choice",
-          choice: "opus",
-          confidence: 0.9,
-          probabilities: { opus: 0.9, fable: 0.1 },
-        },
-      },
-      ["haiku", "opus"],
-    );
-    assert.deepEqual(d?.probabilities, { opus: 0.9 });
-  });
-});
-
-describe("stickiness on the price of a downgrade", () => {
-  const at = (tier: Decision["tier"], confidence: number): Decision => ({
-    tier,
-    model: MODEL_OF[tier],
-    effort: "low",
-    confidence,
-  });
-
-  test("a confident downgrade that does not pay is held, and says why", () => {
-    // 200k of context: haiku's cold write plus the return to fable dwarf the output saved.
-    const verdict = switchVerdict("fable", "haiku", 200_000, 1500);
-    assert.equal(verdict.hold, true);
-    const held = stickyDecision(
-      at("haiku", 0.99),
-      at("fable", 0.9),
-      0.75,
-      verdict,
-    );
-    assert.equal(held.tier, "fable");
-    assert.equal(held.held, "haiku");
-    assert.deepEqual(held.heldCost, { stay: verdict.stay, go: verdict.go });
-    assert.equal(held.effort, "low");
-  });
-
-  test("a confident downgrade that pays goes through", () => {
-    // 2k of context: the cheaper output carries it.
-    const verdict = switchVerdict("fable", "haiku", 2_000, 1500);
-    assert.equal(verdict.hold, false);
-    const d = stickyDecision(at("haiku", 0.99), at("fable", 0.9), 0.75, verdict);
-    assert.equal(d.tier, "haiku");
-    assert.equal(d.held, undefined);
-  });
-
-  test("a shaky switch is held with no price attached", () => {
-    const d = stickyDecision(at("haiku", 0.4), at("fable", 0.9), 0.75, null);
-    assert.equal(d.tier, "fable");
-    assert.equal(d.held, "haiku");
-    assert.equal(d.heldCost, undefined);
-  });
-
-  test("shaky and unprofitable together is one hold, priced", () => {
-    const verdict = switchVerdict("fable", "haiku", 200_000, 1500);
-    const d = stickyDecision(at("haiku", 0.4), at("fable", 0.9), 0.75, verdict);
-    assert.equal(d.held, "haiku");
-    assert.notEqual(d.heldCost, undefined);
-  });
-
-  test("a hold carries the probabilities through", () => {
-    const fresh = {
-      ...at("haiku", 0.4),
-      probabilities: { haiku: 0.55, fable: 0.45 },
-    };
-    const d = stickyDecision(fresh, at("fable", 0.9), 0.75, null);
-    assert.deepEqual(d.probabilities, { haiku: 0.55, fable: 0.45 });
-  });
-});
-
 describe("what the engine runs on a first turn", () => {
-  const at = (tier: Decision["tier"], effort: Effort): Decision => ({
-    tier,
-    model: MODEL_OF[tier],
-    effort,
-    confidence: 0.9,
-  });
-
-  test("fable's medium is sent as high, since that is what runs, and Jev's ask is kept", () => {
+  test("fable's medium is sent as high, since that is what runs, and the router's ask is kept", () => {
     const sent = firstTurnEffort(at("fable", "medium"));
     assert.equal(sent.effort, "high");
     assert.equal(sent.askedEffort, "medium");
@@ -819,21 +358,8 @@ describe("what the engine runs on a first turn", () => {
     }
   });
 
-  test("the table is the whole quirk, so removing a row restores Jev's ask", () => {
+  test("the table is the whole quirk, so removing a row restores the router's ask", () => {
     assert.deepEqual(FIRST_TURN_EFFORT, { fable: { medium: "high" } });
-  });
-});
-
-describe("the bar an upgrade must clear", () => {
-  test("below 100k it is the session's bar", () => {
-    assert.equal(upgradeBar(0.75, 0), 0.75);
-    assert.equal(upgradeBar(0.75, UPGRADE_CONTEXT_TOKENS - 1), 0.75);
-  });
-
-  test("from 100k it is 90%, or the bar when that is higher", () => {
-    assert.equal(upgradeBar(0.75, UPGRADE_CONTEXT_TOKENS), UPGRADE_CONFIDENCE);
-    assert.equal(upgradeBar(0.6, 250_000), 0.9);
-    assert.equal(upgradeBar(0.95, 250_000), 0.95);
   });
 });
 
@@ -872,30 +398,6 @@ describe("a tier named inside double quotes is being quoted, not asked for", () 
 describe("policy: audit regressions (2026-09-28)", () => {
   test("the sonnet tier runs the current Sonnet", () => {
     assert.equal(MODEL_OF.sonnet, "claude-sonnet-5-6");
-  });
-  test("a gateway answer's confidence is the chosen tier's, not the largest mass", () => {
-    const d = decisionOf({
-      tier: { type: "choice", choice: "haiku", probabilities: { haiku: 0.05, sonnet: 0, opus: 0, fable: 0.95 } },
-      effort: { type: "score", score: 2 },
-    });
-    assert.equal(d?.tier, "haiku");
-    assert.equal(d?.confidence, 0, "5% on haiku is below an even spread");
-  });
-  test("probabilities outside 0..1 are clamped", () => {
-    const d = decisionOf({
-      tier: { type: "choice", choice: "fable", probabilities: { haiku: -3, fable: 7 } },
-      effort: { type: "score", score: 2 },
-    });
-    assert.deepEqual(d?.probabilities, { haiku: 0, fable: 1 });
-  });
-});
-
-describe("holdsSonnetEffort under a ceiling (2026-09-28)", () => {
-  const on = (effort: Effort, effortConfidence: number): Decision => ({ tier: "sonnet", model: "claude-sonnet-5", effort, confidence: 0.9, effortConfidence });
-  test("an effort the ceiling now cuts is not held: it changes either way", () => {
-    const ceiling = { ...ceilingAt("max"), sonnet: "medium" as const };
-    assert.equal(holdsSonnetEffort(on("low", 0.3), on("xhigh", 0.9), 0.75, ceiling), false);
-    assert.equal(holdsSonnetEffort(on("low", 0.3), on("medium", 0.9), 0.75, ceiling), true, "one within the cap still is");
   });
 });
 
@@ -938,10 +440,6 @@ describe("env parsers (2026-09-29)", () => {
     assert.equal(upgradeMaxOf("0x10"), UPGRADE_MAX_USD);
     assert.equal(upgradeMaxOf("$2.5"), 2.5);
     assert.equal(upgradeMaxOf("off"), null);
-  });
-  test("JEV_ROUTER_STICKY_CONFIDENCE: 60.5 is a percentage, 1.5 is refused", () => {
-    assert.equal(thresholdOf("60.5"), 0.605);
-    assert.equal(thresholdOf("1.5"), DEFAULT_STICKY_CONFIDENCE);
   });
 });
 
@@ -992,10 +490,8 @@ describe("parseOverride stays fast on long prompts (2026-09-29)", () => {
 });
 
 describe("round-6 parser agreement (2026-09-29)", () => {
-  test("every on/off setting reads none as off", async () => {
-    const { compactOnOf } = await import("../hooks/compactor.ts");
-    const p = await import("../hooks/policy.ts");
-    for (const f of [p.stickyOf, p.overrideAllowedOf, p.notifyContinueOf, p.priceCheckOf, compactOnOf]) assert.equal(f("none"), false, f.name);
+  test("every on/off setting reads none as off", () => {
+    for (const f of [overrideAllowedOf, priceCheckOf]) assert.equal(f("none"), false, f.name);
   });
   test("JEV_ROUTER_CEILING takes semicolons and spaces between parts", () => {
     for (const raw of ["fable:medium;opus:high", "fable:medium opus:high", "fable: medium, opus: high"]) {
@@ -1024,167 +520,5 @@ describe("ownWords is linear on unclosed openings (2026-09-29)", () => {
     }
     assert.equal(ownWords("a <pasted_content id=1>use opus</pasted_content> b").includes("opus"), false);
     assert.equal(ownWords("a <pasted_contents>use opus").includes("opus"), true);
-  });
-});
-
-describe("plans", () => {
-  test("JEV_ROUTER_PLAN is read lowercase, and blank is no plan", () => {
-    assert.equal(planOf(undefined), null);
-    assert.equal(planOf("  "), null);
-    assert.equal(planOf(" Pro "), "pro");
-  });
-
-  // Outside every built-in offer, so the plain table answers.
-  const LATER = Date.UTC(2027, 0, 1);
-
-  test("the built-in table: pro leaves out fable, max and api leave out nothing", () => {
-    assert.deepEqual(planExclusions("pro", undefined, undefined, LATER), ["fable"]);
-    assert.deepEqual(planExclusions("max", undefined, undefined, LATER), []);
-    assert.deepEqual(planExclusions("api", undefined, undefined, LATER), []);
-    assert.deepEqual(Object.keys(PLAN_EXCLUDES).sort(), ["api", "max", "pro"]);
-  });
-
-  test("pro offers fable through the Fable 5.2 launch week, and not before or after", () => {
-    const start = Date.UTC(2026, 10, 9, 18, 0); // 9 Nov 10:00 PT
-    const end = Date.UTC(2026, 10, 17, 8, 0); // 16 Nov 23:59:59 PT is just before
-    assert.deepEqual(planExclusions("pro", undefined, undefined, start - 1), ["fable"]);
-    assert.deepEqual(planExclusions("pro", undefined, undefined, start), []);
-    assert.deepEqual(planExclusions("pro", undefined, undefined, Date.UTC(2026, 10, 10, 12)), []);
-    assert.deepEqual(planExclusions("pro", undefined, undefined, end - 1), []);
-    assert.deepEqual(planExclusions("pro", undefined, undefined, end), ["fable"]);
-    assert.match(planOfferNote("pro", undefined, start) ?? "", /launch offer/);
-    assert.equal(planOfferNote("pro", undefined, end), null);
-    assert.equal(planOfferNote(null, undefined, start), null);
-    assert.equal(PLAN_OFFERS.pro?.length, 1);
-  });
-
-  test("the catalog's offers replace the built-in ones, even when there are none", () => {
-    const now = Date.UTC(2026, 10, 10, 12);
-    assert.deepEqual(planExclusions("pro", ["fable"], [], now), ["fable"]);
-    const offer = { lines: ["opus", "fable"], until: now + 1 };
-    assert.deepEqual(planExclusions("pro", ["fable", "opus"], [offer], now), []);
-    assert.deepEqual(planExclusions("pro", ["fable", "opus"], [{ lines: ["fable"], until: now }], now), ["opus", "fable"]);
-    // An offer for a line the plan never leaves out changes nothing.
-    assert.deepEqual(planExclusions("max", [], [offer], now), []);
-  });
-
-  test("when the plan's tiers next change", () => {
-    const offers = [
-      { lines: ["fable"], from: 100, until: 200 },
-      { lines: ["opus"], from: 150, until: 400 },
-    ];
-    assert.equal(nextOfferChange(offers, 50), 100);
-    assert.equal(nextOfferChange(offers, 120), 150);
-    assert.equal(nextOfferChange(offers, 160), 200);
-    assert.equal(nextOfferChange(offers, 250), 400);
-    assert.equal(nextOfferChange(offers, 400), null);
-    assert.equal(nextOfferChange(undefined, 0), null);
-    assert.deepEqual(activeOffers(offers, 160).map((o) => o.lines[0]), ["fable", "opus"]);
-    assert.deepEqual(activeOffers([{ lines: ["fable"], until: 10 }], 0).length, 1);
-  });
-
-  test("no plan, or one nobody knows, leaves nothing out", () => {
-    assert.deepEqual(planExclusions(null), []);
-    assert.deepEqual(planExclusions("team"), []);
-  });
-
-  test("the catalog's lines replace the built-in ones, and only ladder tiers count", () => {
-    assert.deepEqual(planExclusions("pro", [], undefined, LATER), []);
-    assert.deepEqual(planExclusions("pro", ["fable", "opus"], undefined, LATER), ["opus", "fable"]);
-    assert.deepEqual(planExclusions("pro", ["mythos", "Fable"], undefined, LATER), []);
-    assert.deepEqual(planExclusions("team", ["fable"], undefined, LATER), ["fable"]);
-  });
-});
-
-describe("models taken from the model list", () => {
-  afterEach(() => {
-    setLadderModels(null);
-    setEffortSupport(null);
-  });
-
-  test("a tier can be pointed at another model, and back", () => {
-    const was = MODEL_OF.opus;
-    setLadderModels({ opus: "claude-opus-6" });
-    assert.equal(MODEL_OF.opus, "claude-opus-6");
-    assert.equal(MODEL_OF.fable, "claude-fable-5-2", "the others stay");
-    setLadderModels(null);
-    assert.equal(MODEL_OF.opus, was);
-  });
-
-  test("a catalog moves a tier forward or keeps it, never back", () => {
-    assert.deepEqual(withoutOlderModels({ opus: "claude-opus-5-5", sonnet: "claude-sonnet-5" }), {});
-    assert.deepEqual(withoutOlderModels({ opus: "claude-opus-4-8", fable: "claude-fable-5-1-20260901" }), {});
-    const kept = { haiku: "claude-haiku-5-5", sonnet: "claude-sonnet-5-10", opus: "claude-opus-6", fable: "some-other-id" };
-    assert.deepEqual(withoutOlderModels(kept), kept);
-  });
-
-  test("an effort the model does not accept moves to the nearest it does", () => {
-    setEffortSupport({ sonnet: ["low", "medium", "high", "max"] });
-    assert.equal(supportedEffort("sonnet", "xhigh"), "high", "the highest below");
-    assert.equal(supportedEffort("sonnet", "max"), "max");
-    assert.equal(supportedEffort("opus", "xhigh"), "xhigh", "a tier the list did not describe takes any");
-    setEffortSupport({ haiku: ["high", "max"] });
-    assert.equal(supportedEffort("haiku", "low"), "high", "nothing below: the lowest above");
-    setEffortSupport({ haiku: [] });
-    assert.equal(supportedEffort("haiku", "low"), "low", "an empty list says nothing");
-  });
-
-  test("capTo applies the ceiling first, then the model's levels, and keeps what Jev asked", () => {
-    setEffortSupport({ sonnet: ["low", "medium", "high"] });
-    const d = { tier: "sonnet", model: MODEL_OF.sonnet, effort: "max", confidence: 1, effortConfidence: 1 } as const;
-    const capped = capTo(d, ceilingAt("xhigh"));
-    assert.equal(capped.effort, "high");
-    assert.equal(capped.cappedEffort, "max");
-    const fine = capTo({ ...d, effort: "medium" }, ceilingAt("xhigh"));
-    assert.equal(fine.effort, "medium");
-    assert.equal(fine.cappedEffort, undefined);
-  });
-});
-
-describe("decisionOf for another decision model (2026-10-21)", () => {
-  test("neither confidence field is read: the number comes from the probabilities", () => {
-    const answers = {
-      tier: { type: "choice", choice: "opus", confidence: 0.1, probabilities: { haiku: 0.01, sonnet: 0.02, opus: 0.96, fable: 0.01 } },
-      effort: { type: "score", score: 2, confidence: 0.05, probabilities: [0.02, 0.03, 0.9, 0.03, 0.02] },
-    };
-    const d = decisionOf(answers, TIERS, "probabilities", "pplx-decider-v1.2");
-    assert.ok(Math.abs((d?.confidence ?? 0) - (4 * 0.96 - 1) / 3) < 1e-9);
-    assert.ok(Math.abs((d?.effortConfidence ?? 0) - (5 * 0.9 - 1) / 4) < 1e-9);
-    assert.equal(d?.decider, "pplx-decider-v1.2");
-  });
-
-  test("score probabilities may come as an object over the levels", () => {
-    const d = decisionOf({ tier: { type: "choice", choice: "haiku", probabilities: { haiku: 1 } }, effort: { type: "score", score: 0, probabilities: { "0": 0.8, "1": 0.2 } } }, ["haiku"], "probabilities");
-    assert.ok(Math.abs((d?.effortConfidence ?? 0) - 0.6) < 1e-9);
-  });
-
-  test("with no probabilities there is no confidence to read, not a made-up one", () => {
-    const d = decisionOf({ tier: { type: "choice", choice: "opus", confidence: 0.99 }, effort: { type: "score", score: 2, confidence: 0.99 } }, TIERS, "probabilities");
-    assert.equal(d?.confidence, 0);
-    assert.equal(d?.effortConfidence, 0);
-  });
-});
-
-describe("confidence bars by decision model", () => {
-  test("a pair is a model, or a route, and a bar as any bar is written", () => {
-    const bars = barsOf("microsoft/microsoft-decision-1=0.85, router=60%; Bad=1.5 ; =0.5 ; nobar ; x=0");
-    assert.deepEqual({ ...bars }, { "microsoft/microsoft-decision-1": 0.85, router: 0.6 });
-    assert.deepEqual({ ...barsOf(undefined) }, {});
-    // A name that is also on every object is only ever found when it was set.
-    assert.equal(barFor({}, "constructor", "__proto__"), undefined);
-    assert.equal(barFor({ ...barsOf("") }, "toString", undefined), undefined);
-  });
-
-  test("the full model id wins, then the id without its prefix, then the route", () => {
-    const bars = barsOf("microsoft/microsoft-decision-1=0.9, microsoft-decision-1=0.8, router=0.4");
-    assert.equal(barFor(bars, "openrouter", "microsoft/microsoft-decision-1"), 0.9);
-    assert.equal(barFor(barsOf("microsoft-decision-1=0.8"), "openrouter", "microsoft/microsoft-decision-1"), 0.8);
-    assert.equal(barFor(bars, "router", "gemini-decision-2"), 0.4);
-    assert.equal(barFor(bars, "openrouter", "typesafe/jev-1.14"), undefined);
-    assert.equal(barFor(bars, undefined, undefined), undefined);
-  });
-
-  test("an id is matched without regard to case", () => {
-    assert.equal(barFor(barsOf("Router=0.4"), "ROUTER", undefined), 0.4);
   });
 });

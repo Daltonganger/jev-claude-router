@@ -1,23 +1,18 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, test } from "node:test";
+import { describe, test } from "node:test";
 
 import {
   baseModel,
   breakEvenTokens,
-  effortKeepsCache,
   fitsWindow,
   isDowngrade,
-  ladderPrice,
   PRICE,
   priceAt,
   priceOfModel,
-  setOverlay,
-  setSyncedWindows,
   switchVerdict,
   ttlOf,
   usageCost,
   usd,
-  windowOf,
 } from "../hooks/pricing.ts";
 
 describe("pricing", () => {
@@ -264,71 +259,5 @@ describe("baseModel: linear, same answers (2026-09-29)", () => {
     baseModel("[".repeat(100_000));
     baseModel(`${"[".repeat(100_000)}]`);
     assert.ok(performance.now() - t < 100);
-  });
-});
-
-describe("the catalog overlay", () => {
-  afterEach(() => {
-    setOverlay(null);
-    setSyncedWindows(null);
-  });
-  const cheap = { input: 1, write5m: 1, write1h: 1, read: 0.1, output: 1 };
-
-  test("a listed id prices from the catalog, dated or not, and the rest from the tables", () => {
-    setOverlay({ models: new Map([["claude-new-1", cheap]]), ladder: {}, windows: {} });
-    assert.equal(priceOfModel("claude-new-1"), cheap);
-    assert.equal(priceOfModel("claude-new-1-20261001"), cheap);
-    assert.equal(priceOfModel("anthropic.claude-new-1-v1:0"), cheap);
-    assert.equal(priceOfModel("claude-fable-5-2"), PRICE.fable);
-    setOverlay(null);
-    assert.equal(priceOfModel("claude-new-1"), null);
-  });
-
-  test("a tier's price and window come from the catalog, else from the tables", () => {
-    assert.equal(ladderPrice("opus"), PRICE.opus);
-    assert.equal(windowOf("haiku"), 1_000_000);
-    setOverlay({ models: new Map(), ladder: { opus: cheap }, windows: { haiku: 200_000 } });
-    assert.equal(ladderPrice("opus"), cheap);
-    assert.equal(ladderPrice("fable"), PRICE.fable);
-    assert.equal(windowOf("haiku"), 200_000);
-    assert.equal(fitsWindow("haiku", 300_000), false);
-    assert.equal(fitsWindow("sonnet", 300_000), true);
-  });
-
-  test("a window from the model list sits between the catalog's and the built-in", () => {
-    setSyncedWindows({ haiku: 500_000, sonnet: 600_000 });
-    assert.equal(windowOf("haiku"), 500_000);
-    assert.equal(windowOf("opus"), 1_000_000);
-    setOverlay({ models: new Map(), ladder: {}, windows: { haiku: 200_000 } });
-    assert.equal(windowOf("haiku"), 200_000, "the catalog wins");
-    assert.equal(windowOf("sonnet"), 600_000);
-    setSyncedWindows(null);
-    assert.equal(windowOf("sonnet"), 1_000_000);
-  });
-
-  test("the verdicts price the tier the catalog names", () => {
-    const before = switchVerdict("fable", "opus", 50_000, 1_500);
-    setOverlay({ models: new Map(), ladder: { opus: { ...PRICE.opus, write1h: 80 } }, windows: {} });
-    const after = switchVerdict("fable", "opus", 50_000, 1_500);
-    assert.ok(after.go > before.go);
-  });
-});
-
-describe("effortKeepsCache", () => {
-  test("models with per-message effort keep the cache across an effort change", () => {
-    for (const id of ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-6[1m]", "claude-sonnet-5-6@20261001", "CLAUDE-HAIKU-5-5"])
-      assert.equal(effortKeepsCache(id), true, id);
-  });
-
-  test("the rest restart it, and an id nobody listed is assumed to", () => {
-    for (const id of ["claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5", "claude-fable-5", "claude-opus-4-8", "claude-new-9", "", "<synthetic>"])
-      assert.equal(effortKeepsCache(id), false, id);
-  });
-
-  test("on Bedrock only Fable 5.1, Mythos 5.1 and Opus 5.6 have it", () => {
-    assert.equal(effortKeepsCache("anthropic.claude-opus-5-6"), true);
-    assert.equal(effortKeepsCache("us.anthropic.claude-opus-5-6-v1:0"), true);
-    assert.equal(effortKeepsCache("anthropic.claude-sonnet-5-6"), false);
-    assert.equal(effortKeepsCache("anthropic.claude-haiku-5-5"), false);
   });
 });

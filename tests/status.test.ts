@@ -14,7 +14,6 @@ import {
   reasonsOf,
   replySummary,
   spawnAttemptOf,
-  stickyCommand,
   tiersCommand,
   liveLine,
   REPLY_SEPARATOR,
@@ -44,46 +43,41 @@ import { breakEvenTokens, WINDOW_TOKENS } from "../hooks/pricing.ts";
 // no other suite.
 WINDOW_TOKENS.haiku = 200_000;
 
-import {
-  ceilingAt,
-  DEFAULT_STICKY_CONFIDENCE,
-  TIERS,
-} from "../hooks/policy.ts";
-import type { ProviderResult } from "../hooks/provider.ts";
+import { ceilingAt, TIERS, type Effort, type Tier } from "../hooks/policy.ts";
+import { routerOf, type Asked } from "../hooks/router.ts";
 
 const decision = {
   tier: "fable" as const,
   model: "claude-fable-5-1",
   effort: "xhigh" as const,
-  confidence: 0.97,
+  score: 2.61,
+  domain: "code",
+  decider: "mobius-1",
 };
 
-const goodProvider: ProviderResult = {
+/** The router's answer, 300 ms later. */
+const says = (tier: Tier, effort: Effort = "low"): Asked => ({
   ok: true,
-  name: "gateway",
-  endpoint: "https://ai-gateway.vercel.sh/v1/evaluate",
-  model: "typesafe-ai/jev",
-  apiKey: "test-key",
-};
-
-const noProvider: ProviderResult = {
-  ok: false,
-  reason: "no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set",
-};
+  ms: 300,
+  answer: { tier, score: TIERS.indexOf(tier), domain: "code", effort, held: null, decider: "mobius-1", failed: null },
+});
+/** What its score reads as on a line. */
+const SCORE = { haiku: "score 0.00 code · mobius-1", sonnet: "score 1.00 code · mobius-1", opus: "score 2.00 code · mobius-1" };
 
 const base: Status = {
   enabled: true,
+  cold: false,
   surface: "desktop",
-  provider: goodProvider,
-  timeoutMs: 1500,
-  sticky: null,
+  router: routerOf("https://router.example", "test-key"),
+  plan: "max",
+  offered: TIERS,
+  price: true,
+  upgradeMax: 1,
   ceiling: ceilingAt("max"),
   ttl: "1h",
   contextTokens: null,
   sessionModel: "claude-opus-5",
   running: null,
-  offered: ["haiku", "sonnet", "opus", "fable"],
-  excluded: [],
   announce: true,
   attempts: [],
   spent: 0,
@@ -104,20 +98,24 @@ const usageOf = (
 describe("status report", () => {
   test('the first lines answer "is this even on"', () => {
     const report = statusReport(base);
-    assert.match(report, /^\n  routing   on\n  surface   desktop\n  provider  gateway/);
-    assert.match(report, /budget\s+1500ms/);
+    assert.match(report, /^\n  routing   on\n  surface   desktop\n  router    router\.example/);
+    assert.doesNotMatch(report, /test-key/);
   });
 
-  test("several deciders say whether they are asked at once or one after another", () => {
-    const two = { ...base, providers: ["vllm", "openrouter"] };
-    assert.match(statusReport({ ...two, parallel: true, preferMs: 300 }), /deciders  vllm, openrouter at once \(the first named wins if it answers within 300ms of another\)/);
-    assert.match(statusReport({ ...two, parallel: true, preferMs: 300, staggerMs: 400 }), /deciders  vllm, openrouter, each next one asked 400ms after the one before without an answer, or at once when it fails/);
-    assert.match(statusReport({ ...two, parallel: true, preferMs: 300, staggerMs: 0 }), /deciders  vllm, openrouter at once/);
-    assert.match(statusReport({ ...two, parallel: false }), /fallback  vllm → openrouter/);
+  test("a missing address or key is stated loudly, not implied", () => {
+    assert.match(statusReport({ ...base, router: routerOf(undefined, "k") }), /router\s+NOT SET UP — ROUTER_BASE_URL is not set; nothing will route/);
+    assert.match(statusReport({ ...base, router: routerOf("http://router.example", "k") }), /NOT SET UP — ROUTER_BASE_URL must use https/);
   });
 
-  test("a missing key is stated loudly, not implied", () => {
-    assert.match(statusReport({ ...base, provider: noProvider }), /NOT SET UP — no decision model set up: none of JEV_ROUTER_PROVIDER, VLLM_SR_API_KEY, TYPESAFE_API_KEY, ROUTER_BASE_URL or AI_GATEWAY_API_KEY is set/);
+  test("the plan says what it leaves out, and a tier turned off is named apart from that", () => {
+    assert.match(statusReport(base), /plan\s+max\n  tiers     haiku, sonnet, opus, fable\n/);
+    const pro = { ...base, plan: "pro" as const, offered: ["sonnet", "opus"] as const };
+    assert.match(statusReport(pro), /plan\s+pro: fable never chosen .*\n  tiers     sonnet, opus \(off: haiku\)\n/);
+  });
+
+  test("the price line says what a switch may cost", () => {
+    assert.match(statusReport(base), /price\s+on, a downgrade has to pay, an upgrade may cost \$1\.00 over staying/);
+    assert.match(statusReport({ ...base, price: false }), /price\s+off \(\/jev price on\)/);
   });
 
   test("routing off says how to turn it back on", () => {
@@ -128,48 +126,20 @@ describe("status report", () => {
     assert.match(statusReport(base), /No turns yet/);
   });
 
-  test("a routed turn shows tier, effort, how sure Jev was, and latency", () => {
+  test("a routed turn shows tier, effort, the score, who gave it, and latency", () => {
     const report = statusReport({
       ...base,
       attempts: [{ prompt: "plan the architecture", ms: 641, decision }],
     });
-    assert.match(report, / 641ms  fable·xhigh  Jev 97%  plan the architecture/);
+    assert.match(report, / 641ms  fable·xhigh  score 2\.61 code · mobius-1  plan the architecture/);
   });
 
   test("an unrouted turn shows why, which is the whole point", () => {
     const report = statusReport({
       ...base,
-      attempts: [{ prompt: "x", ms: 12, skipped: "gateway said HTTP 403 (customer_verification_required)" }],
+      attempts: [{ prompt: "x", ms: 12, skipped: "HTTP 403" }],
     });
-    assert.match(report, /not routed — gateway said HTTP 403/);
-  });
-
-  test("a low-confidence pick says only, in words", () => {
-    const report = statusReport({
-      ...base,
-      attempts: [{ prompt: "x", ms: 1, decision: { ...decision, confidence: 0.3 } }],
-    });
-    assert.match(report, /Jev 30%/);
-  });
-
-  test("excluded tiers are listed only when there are some", () => {
-    assert.doesNotMatch(statusReport(base), /excluded/);
-    // offered and excluded are always a matched pair in production
-    // (register.ts derives offered from excluded via offeredTiers, which
-    // falls back to the full ladder if excluded ever named every tier); the
-    // excluded line is read off offered, not the raw field, so the fixture
-    // keeps them consistent here too.
-    assert.match(
-      statusReport({ ...base, excluded: ["fable"], offered: ["haiku", "sonnet", "opus"] }),
-      /excluded\s+fable/,
-    );
-    // excluded naming every tier, with offered still the full ladder (the
-    // fallback register.ts's offeredTiers already applies): no excluded
-    // line, since nothing is actually excluded from what Jev is asked.
-    assert.doesNotMatch(
-      statusReport({ ...base, excluded: [...TIERS], offered: [...TIERS] }),
-      /excluded/,
-    );
+    assert.match(report, /not routed — HTTP 403/);
   });
 
   test("the session line says what the loop runs and what is warm", () => {
@@ -200,34 +170,27 @@ describe("status report", () => {
 });
 
 describe("live line", () => {
-  test("a routed turn is announced in words: tier, effort, how sure, latency", () => {
+  test("a routed turn is announced in words: tier, effort, score, who gave it, latency", () => {
     assert.equal(
       liveLine({ prompt: "x", ms: 641, decision }),
-      "> ✳️ fable · xhigh · Jev 97% · 641ms",
+      "> ✳️ fable · xhigh · score 2.61 code · mobius-1 · 641ms",
     );
   });
 
   test("an unrouted turn announces why, rather than going silent", () => {
     assert.equal(
-      liveLine({ prompt: "x", ms: 12, skipped: "gateway said HTTP 403" }),
-      "> ⚠️ not routed: gateway said HTTP 403",
+      liveLine({ prompt: "x", ms: 12, skipped: "HTTP 403" }),
+      "> ⚠️ not routed: HTTP 403",
     );
   });
 
-  test("a shaky pick says only, so a bad route is visible as it happens", () => {
-    assert.match(
-      liveLine({ prompt: "x", ms: 1, decision: { ...decision, confidence: 0.3 } }),
-      /Jev 30%/,
-    );
-  });
-
-  test("a forced turn does not claim Jev was sure of anything", () => {
+  test("a tier the prompt named shows that, and no score", () => {
     const line = liveLine({
       prompt: "use opus",
       ms: 0,
-      decision: { ...decision, tier: "opus", confidence: 0, forced: true },
+      decision: { tier: "opus", model: "claude-opus-5-6", effort: "medium", forced: true },
     });
-    assert.equal(line, "> ✳️ opus · xhigh · your pick · 0ms");
+    assert.equal(line, "> ✳️ opus · medium · your pick · 0ms");
   });
 
   test("the separator is a rule with a blank line before it, or --- would make the route a heading", () => {
@@ -245,14 +208,7 @@ describe("live line", () => {
 });
 
 describe("attemptOf", () => {
-  const good = {
-    ok: true as const,
-    ms: 300,
-    answers: {
-      tier: { type: "choice", choice: "opus", confidence: 0.8 },
-      effort: { type: "score", score: 2 },
-    },
-  };
+  const good = says("opus", "high");
 
   test("a good answer becomes a routed attempt", () => {
     const a = attemptOf("implement it", good, TIERS);
@@ -269,60 +225,33 @@ describe("attemptOf", () => {
     assert.equal(a.skipped, "timed out after 1500ms");
   });
 
-  test("an answer naming a tier we did not offer is its own reason", () => {
-    const a = attemptOf("x", good, ["haiku", "sonnet"]);
-    assert.ok("skipped" in a);
-    assert.match(a.skipped, /named no tier we offered/);
+  test("no answer keeps the turn on a tier that was chosen, and leaves a session model alone", () => {
+    const down: Asked = { ok: false, reason: "timed out after 3000ms", ms: 3000 };
+    const kept = attemptOf("x", down, TIERS, { running: decision });
+    assert.ok("decision" in kept);
+    assert.equal(kept.decision.tier, "fable");
+    assert.match(liveLine(kept), /fable · xhigh · no score: timed out after 3000ms · 3000ms/);
+    assert.ok("skipped" in attemptOf("x", down, TIERS, { running: { ...decision, session: true } }));
+    assert.ok("skipped" in attemptOf("x", down, ["haiku", "sonnet", "opus"], { running: decision }), "nor on a tier turned off since");
   });
 
-  test("a forced Sonnet turn keeps Jev's effort even when sticky would hold it", () => {
-    const running = {
-      tier: "sonnet" as const,
-      model: "claude-sonnet-5",
-      effort: "low" as const,
-      confidence: 0.9,
-    };
-    const a = attemptOf(
-      "use sonnet",
-      {
-        ok: true,
-        ms: 1,
-        answers: {
-          tier: { type: "choice", choice: "opus", confidence: 0.9 },
-          effort: { type: "score", score: 3, confidence: 0.1 },
-        },
-      },
-      TIERS,
-      { sticky: 0.75, running, forced: "sonnet" },
-    );
-    assert.ok("decision" in a);
-    assert.equal(a.decision.tier, "sonnet");
-    assert.equal(a.decision.effort, "xhigh");
-    assert.equal(a.decision.forced, true);
-    assert.equal(a.decision.heldEffort, undefined);
+  test("no score from the router's side still says where the turn runs, and why", () => {
+    const a = attemptOf("x", { ok: true, ms: 9, answer: { tier: "opus", score: null, domain: null, effort: null, held: null, decider: null, failed: "vllm: HTTP 429" } }, TIERS, { running: { ...decision, tier: "opus", model: "claude-opus-5-6" } });
+    assert.equal(liveLine(a), "> ✳️ opus · xhigh · no score: vllm: HTTP 429 · 9ms");
+  });
+
+  test("the router's own reason to stay is on the line", () => {
+    const a = attemptOf("yes", { ok: true, ms: 9, answer: { tier: "opus", score: 0.1, domain: "information", effort: "high", held: "short follow-up", decider: "mobius-1", failed: null } }, TIERS);
+    assert.equal(liveLine(a), "> ✳️ opus · high · score 0.10 information · mobius-1 · stayed on opus: short follow-up · 9ms");
   });
 
   test("reasonsOf lists every outcome that applied, in words", () => {
     const a: Attempt = {
       prompt: "x",
       ms: 1,
-      decision: {
-        ...decision,
-        tier: "sonnet",
-        effort: "low",
-        held: "haiku",
-        heldModel: "claude-haiku-5-5",
-        heldEffort: "xhigh",
-        effortConfidence: 0.2,
-        confidence: 0.61,
-        cappedEffort: "max",
-      },
+      decision: { ...decision, tier: "sonnet", effort: "low", held: "haiku", heldCost: { stay: 0.13, go: 4.41 }, cappedEffort: "max" },
     };
-    assert.deepEqual(reasonsOf(a), [
-      "kept sonnet: Jev 61% on haiku",
-      "kept low: Jev 20% on xhigh",
-      "capped from max",
-    ]);
+    assert.deepEqual(reasonsOf(a), ["kept sonnet: haiku costs $4.41 vs $0.13", "capped from max"]);
     assert.deepEqual(reasonsOf({ prompt: "x", ms: 1, decision }), []);
     assert.deepEqual(reasonsOf({ prompt: "x", ms: 1, skipped: "no" }), []);
   });
@@ -448,7 +377,7 @@ describe("the reply summary", () => {
 
   test("one turn: the model that answered, how it was chosen, and what it cost", () => {
     const s = replySummary([routed()])!;
-    assert.match(s, /fable-5-1 ✓ xhigh · Jev 97% · /);
+    assert.match(s, /fable-5-1 ✓ xhigh · score 2\.61 code · /);
     assert.match(s, /\$0\.36 · 211k in \(95% cached\) · 2k out/);
     assert.doesNotMatch(s, /Note/);
   });
@@ -460,9 +389,9 @@ describe("the reply summary", () => {
   });
 
   test("an unrouted reply says so, and what answered", () => {
-    const a: Attempt = { prompt: "x", ms: 1, skipped: "typesafe said HTTP 401" };
+    const a: Attempt = { prompt: "x", ms: 1, skipped: "HTTP 401" };
     addUsage(a, usageOf("claude-opus-5"));
-    assert.match(replySummary([a])!, /opus-5 · not routed: typesafe said HTTP 401/);
+    assert.match(replySummary([a])!, /opus-5 · not routed: HTTP 401/);
   });
 
   test("a reply of several turns is summed and listed, with the wake-ups counted", () => {
@@ -513,13 +442,12 @@ describe("the reply summary", () => {
     assert.match(replySummary([held, second])!, /turn 1: kept fable/);
   });
 
-  test("a go-ahead claims no confidence: Jev was not asked (seen live: 'Jev 0%')", () => {
-    const afterForced = continuationOf("yes", { ...decision, confidence: 0, forced: true });
-    addUsage(afterForced, usageOf("claude-fable-5-1"));
-    const s = replySummary([afterForced])!;
-    assert.doesNotMatch(s, /sure/);
-    assert.match(s, /^```\nfable-5-1 ✓ xhigh · continuing · \$/);
-    assert.doesNotMatch(liveLine(afterForced), /sure/);
+  test("a turn the engine continued claims no score: the router was not asked", () => {
+    const nudged = continuationOf("", decision);
+    nudged.kind = "nudge";
+    addUsage(nudged, usageOf("claude-fable-5-1"));
+    assert.match(replySummary([nudged])!, /^```\nfable-5-1 ✓ xhigh · continuing · \$/);
+    assert.doesNotMatch(liveLine(nudged), /score/);
   });
 
   test("✓ holds across the engine's [1m] and a dated id, and not across different models", () => {
@@ -531,7 +459,7 @@ describe("the reply summary", () => {
     assert.match(replySummary([near])!, /opus-5-6 ⚠ asked opus-5/);
   });
 
-  test("a go-ahead with nothing to continue says so once, not also 'continuing'", () => {
+  test("a turn with nothing to continue says so once, not also 'continuing'", () => {
     const skipped = continuationSkipped("yes");
     addUsage(skipped, usageOf("claude-opus-5"));
     const s = replySummary([skipped])!;
@@ -555,10 +483,7 @@ describe("the reply summary", () => {
     assert.match(replySummary([main, left])!, /agents: general-purpose sonnet-5 \$/);
   });
 
-  test("a go-ahead and a capped turn are noted; a forced one is not, since you asked", () => {
-    const go = continuationOf("yes", decision);
-    addUsage(go, usageOf("claude-fable-5-1"));
-    assert.match(replySummary([go])!, /continuing/);
+  test("a capped turn is noted; a forced one is not, since you asked", () => {
     const forced: Attempt = { prompt: "use opus", ms: 0, decision: { ...decision, forced: true } };
     addUsage(forced, usageOf("claude-fable-5-1"));
     assert.doesNotMatch(replySummary([forced])!, /Note/);
@@ -602,7 +527,7 @@ describe("turns that are not a typed prompt", () => {
   });
 
   test("the line and the history say a wake-up is not a reply to the person", () => {
-    const a = attemptOf(envelope, { ok: true, ms: 1, answers: { tier: { type: "choice", choice: "opus", confidence: 0.9 } } }, TIERS);
+    const a = attemptOf(envelope, says("opus"), TIERS);
     assert.equal(a.kind, "notify");
     assert.match(liveLine(a), /task finished/);
     assert.match(statusReport({ ...base, attempts: [a] }), /\[task finished\] Agent "Review cluster" finished/);
@@ -610,7 +535,7 @@ describe("turns that are not a typed prompt", () => {
 
   test("originOf names each kind in words", () => {
     assert.equal(originOf({ kind: "notify" }), "task finished");
-    assert.equal(originOf({ kind: "continue" }), "continuing");
+    assert.equal(originOf({ kind: "nudge" }), "continuing");
     assert.equal(originOf({ kind: "agent", agent: { type: "Explore", label: "x" } }), "Explore agent");
     assert.equal(originOf({ kind: "agent" }), "agent");
     assert.equal(originOf({}), null);
@@ -632,39 +557,11 @@ describe("turns that are not a typed prompt", () => {
 
   test("a go-ahead with nothing to continue says so", () => {
     const a = continuationSkipped("yes");
-    assert.equal(a.kind, "continue");
     assert.match(liveLine(a), /nothing to continue/);
   });
 });
 
 describe("a held turn", () => {
-  const held: Attempt = {
-    prompt: "rename the variable",
-    ms: 512,
-    decision: {
-      tier: "fable",
-      model: "claude-fable-5-1",
-      effort: "low",
-      confidence: 0.61,
-      held: "haiku",
-      heldModel: "claude-haiku-5-5",
-    },
-  };
-
-  test("the line says what Jev wanted and did not get, in words", () => {
-    assert.equal(
-      liveLine(held),
-      "> ✳️ fable · low · kept fable: Jev 61% on haiku · 512ms",
-    );
-  });
-
-  test("the history says so too, so a run of holds is visible", () => {
-    assert.match(
-      statusReport({ ...base, attempts: [held] }),
-      /fable·low  kept fable: Jev 61% on haiku  rename/,
-    );
-  });
-
   test("a hold on the same rung names the models, since the tier would say nothing", () => {
     const lateral: Attempt = {
       prompt: "x",
@@ -673,7 +570,6 @@ describe("a held turn", () => {
         tier: "opus",
         model: "claude-opus-5",
         effort: "medium",
-        confidence: 0.95,
         held: "opus",
         heldModel: "claude-opus-5-6",
         heldCost: { stay: 0.1, go: 1.6 },
@@ -682,57 +578,6 @@ describe("a held turn", () => {
     assert.match(liveLine(lateral), /kept claude-opus-5: claude-opus-5-6 costs \$1\.60 vs \$0\.10/);
   });
 
-  test("the status report says whether stickiness is on, and what an upgrade needs", () => {
-    assert.match(statusReport(base), /sticky\s+off/);
-    assert.match(
-      statusReport({ ...base, sticky: 0.75 }),
-      /sticky\s+on, switch needs 75% \(90% up past 100k\)$/m,
-    );
-    assert.match(
-      statusReport({ ...base, sticky: 0.75, upgradeMax: 1, price: true }),
-      /price\s+on, a downgrade has to pay, an upgrade may cost \$1\.00 over staying/,
-    );
-    assert.match(statusReport({ ...base, price: false }), /price\s+off \(\/jev price on\)/);
-  });
-});
-
-describe("the sticky subcommand", () => {
-  test("bare turns it on at the default bar", () => {
-    const r = stickyCommand("", null);
-    assert.equal(r.sticky, DEFAULT_STICKY_CONFIDENCE);
-    assert.match(r.text, /75%/);
-  });
-
-  test("bare keeps a bar already set rather than resetting it", () => {
-    assert.equal(stickyCommand("", 0.6).sticky, 0.6);
-    assert.equal(stickyCommand("on", 0.6).sticky, 0.6);
-  });
-
-  test("off turns it off", () => {
-    const r = stickyCommand("off", 0.6);
-    assert.equal(r.sticky, null);
-    assert.match(r.text, /No confidence bar/);
-    assert.match(r.text, /price checks/, "says the price checks still apply");
-  });
-
-  test("a number sets the bar and turns it on", () => {
-    assert.equal(stickyCommand("0.6", null).sticky, 0.6);
-    assert.equal(stickyCommand("60", null).sticky, 0.6, "a percentage is read as one");
-    assert.equal(stickyCommand("60%", null).sticky, 0.6, "and so is one with a sign");
-  });
-
-  test("a bar outside the range is refused, and nothing changes", () => {
-    for (const bad of ["0", "1", "100", "-2", "nonsense"]) {
-      const r = stickyCommand(bad, 0.6);
-      assert.equal(r.sticky, 0.6, bad);
-      assert.match(r.text, /between/, bad);
-    }
-  });
-
-  test("the reply says how to undo it, since the state is invisible otherwise", () => {
-    assert.match(stickyCommand("", null).text, /\/jev sticky off/);
-    assert.match(stickyCommand("off", 0.6).text, /\/jev sticky/);
-  });
 });
 
 describe("the ceiling subcommand", () => {
@@ -777,99 +622,45 @@ describe("the ceiling subcommand", () => {
 });
 
 describe("the tiers subcommand", () => {
-  test("bare reports every tier offered", () => {
-    const r = tiersCommand("", []);
-    assert.deepEqual(r.excluded, []);
-    assert.match(r.text, /Every tier is offered.*haiku, sonnet, opus, fable/);
+  const off = (...names: Tier[]) => names;
+
+  test("bare reports what there is to choose from, and changes nothing", () => {
+    const r = tiersCommand("", off("haiku"), "pro");
+    assert.deepEqual(r.off, ["haiku"]);
+    assert.match(r.text, /chooses from sonnet, opus; haiku off/);
+    assert.match(tiersCommand("", [], "max").text, /chooses from haiku, sonnet, opus, fable\./);
   });
 
-  test("off drops a tier; on brings it back", () => {
-    const off = tiersCommand("off fable", []);
-    assert.deepEqual(off.excluded, ["fable"]);
-    assert.match(off.text, /haiku, sonnet, opus offered; fable off/);
-    const on = tiersCommand("on fable", off.excluded);
-    assert.deepEqual(on.excluded, []);
+  test("off drops tiers, on brings them back", () => {
+    assert.deepEqual(tiersCommand("off opus haiku", [], "max").off, ["haiku", "opus"]);
+    assert.deepEqual(tiersCommand("off fable,haiku", [], "max").off, ["haiku", "fable"], "commas too");
+    assert.deepEqual(tiersCommand("on haiku", off("haiku", "opus"), "max").off, ["opus"]);
   });
 
-  test("off takes more than one tier at once", () => {
-    const r = tiersCommand("off fable opus", []);
-    assert.deepEqual(r.excluded, ["opus", "fable"]);
+  test("a tier the plan does not cover cannot be turned on", () => {
+    const r = tiersCommand("on fable", [], "pro");
+    assert.deepEqual(r.off, []);
+    assert.match(r.text, /fable is not in the pro plan and would run on paid credits/);
   });
 
-  test("on with no prior exclusion is a no-op that still reports cleanly", () => {
-    const r = tiersCommand("on fable", []);
-    assert.deepEqual(r.excluded, []);
+  test("the last tier cannot be turned off, and Fable on Pro is not one that is left", () => {
+    for (const [args, was, plan] of [
+      ["off haiku sonnet opus fable", [], "max"],
+      ["off fable haiku", off("haiku", "sonnet", "opus"), "max"],
+      ["off haiku sonnet opus", [], "pro"],
+    ] as const) {
+      const r = tiersCommand(args, was, plan);
+      assert.deepEqual(r.off, [...was], args);
+      assert.match(r.text, /At least one tier has to stay on/);
+    }
   });
 
-  test("setting fable to medium while everything else is high: the motivating case", () => {
-    // /jev tiers off fable, or /jev ceiling high then /jev ceiling medium
-    // fable, both reachable from the two commands together.
-    const off = tiersCommand("off fable", []);
-    assert.deepEqual(off.excluded, ["fable"]);
-    const ceilingResult = ceilingCommand("high", ceilingAt("medium"));
-    const capped = ceilingCommand("medium fable", ceilingResult.ceiling);
-    assert.equal(capped.ceiling.fable, "medium");
-    assert.equal(capped.ceiling.haiku, "high");
-    assert.equal(capped.ceiling.sonnet, "high");
-    assert.equal(capped.ceiling.opus, "high");
-  });
-
-  test("the last tier standing cannot be turned off", () => {
-    const r = tiersCommand("off haiku sonnet opus fable", []);
-    assert.equal(r.excluded.length, 3, "one tier was spared");
-    assert.ok(!r.excluded.includes("fable"), "the last one named is the one kept on");
-    assert.match(r.text, /at least one tier has to stay on/i);
-  });
-
-  test("the tier spared is the one actually on, not just the last name typed", () => {
-    // Only fable is on (haiku/sonnet/opus already excluded). Naming an
-    // already-off tier LAST used to make it the one "kept" — turning the
-    // real last-standing tier off and an already-off one back on, backwards
-    // from both the request and what the reply claimed happened.
-    const onlyFable = ["haiku", "sonnet", "opus"] as const;
-    const r = tiersCommand("off fable haiku", onlyFable);
-    assert.deepEqual([...r.excluded].sort(), [...onlyFable].sort(), "unchanged: fable stays on, haiku stays off");
-    assert.match(r.text, /left fable alone/);
-
-    const r2 = tiersCommand("off fable sonnet", onlyFable);
-    assert.deepEqual([...r2.excluded].sort(), [...onlyFable].sort());
-    assert.match(r2.text, /left fable alone/);
-  });
-
-  test("a bare report describes what is actually offered, even if excluded names every tier (env misconfig; the command itself never reaches this)", () => {
-    // JEV_ROUTER_EXCLUDE naming all four tiers reaches tiersReply with
-    // excluded = every tier; offeredTiers falls back to the full ladder
-    // rather than offering nothing, and the reply must say so instead of
-    // claiming every tier is both offered and off.
-    const r = tiersCommand("", [...TIERS]);
-    assert.match(r.text, /Every tier is offered/);
-    assert.doesNotMatch(r.text, /off\./);
-  });
-
-  test("off or on alone, with no tier named, changes nothing and says so", () => {
-    const bareOff = tiersCommand("off", []);
-    assert.deepEqual(bareOff.excluded, []);
-    assert.match(bareOff.text, /name at least one tier/i);
-    const bareOn = tiersCommand("on", ["fable"]);
-    assert.deepEqual(bareOn.excluded, ["fable"], "unchanged, not cleared");
-    assert.match(bareOn.text, /name at least one tier/i);
-  });
-
-  test("an unknown word or tier changes nothing and says so", () => {
-    const bad = tiersCommand("maybe fable", []);
-    assert.deepEqual(bad.excluded, []);
-    assert.match(bad.text, /not on or off/);
-    const tier = tiersCommand("off gpt", []);
-    assert.deepEqual(tier.excluded, []);
-    assert.match(tier.text, /"gpt" is not a tier/);
-  });
-
-  test("the status report names excluded tiers only when there are some", () => {
-    assert.doesNotMatch(statusReport(base), /excluded/);
-    assert.match(
-      statusReport({ ...base, excluded: ["fable"], offered: ["haiku", "sonnet", "opus"] }),
-      /excluded\s+fable/,
-    );
+  test("anything it cannot read changes nothing and says so", () => {
+    for (const [args, why] of [["off", /Name at least one tier/], ["on", /Name at least one tier/], ["maybe fable", /not on or off/], ["off gpt", /"gpt" is not a tier/]] as const) {
+      const r = tiersCommand(args, off("opus"), "max");
+      assert.deepEqual(r.off, ["opus"], args);
+      assert.match(r.text, why);
+    }
   });
 });
 
@@ -884,18 +675,8 @@ describe("ceilingLine", () => {
 });
 
 describe("the ceiling on a turn", () => {
-  const jev = (tier: string, score: number) => ({
-    ok: true as const,
-    ms: 300,
-    answers: {
-      tier: { type: "choice", choice: tier, confidence: 0.9 },
-      effort: { type: "score", score },
-    },
-  });
-
-  test("a routed turn is capped at its tier's ceiling and says what Jev wanted", () => {
-    const a = attemptOf("plan it", jev("opus", 4), TIERS, {
-      sticky: null,
+  test("a routed turn is capped at its tier's ceiling and says what was asked", () => {
+    const a = attemptOf("plan it", says("opus", "max"), TIERS, {
       running: null,
       ceiling: ceilingAt("medium"),
     });
@@ -912,49 +693,29 @@ describe("the ceiling on a turn", () => {
   });
 
   test("a subagent is capped too", () => {
-    const a = spawnAttemptOf("review it", jev("opus", 3), TIERS, { type: "general-purpose", label: "review it" }, ceilingAt("medium"));
+    const a = spawnAttemptOf("review it", says("opus", "xhigh"), { type: "general-purpose", label: "review it" }, ceilingAt("medium"));
     assert.ok("decision" in a);
     assert.equal(a.decision.effort, "medium");
     assert.equal(a.decision.cappedEffort, "xhigh");
   });
 
   test("with no ceiling given nothing is capped", () => {
-    const a = attemptOf("plan it", jev("fable", 4), TIERS);
+    const a = attemptOf("plan it", says("fable", "max"), TIERS);
     assert.ok("decision" in a);
     assert.equal(a.decision.effort, "max");
   });
 
-  test("a shaky subagent pick says so in words", () => {
-    const a = spawnAttemptOf(
-      "audit",
-      { ok: true, ms: 1, answers: { tier: { type: "choice", choice: "opus", confidence: 0.22 } } },
-      TIERS,
-      { type: "general-purpose", label: "audit" },
-    );
-    assert.ok("skipped" in a);
-    assert.equal(a.skipped, "Jev 22% on opus, needs 50%");
-  });
 });
 
 describe("a downgrade held on its price", () => {
-  const jev = (tier: string) => ({
-    ok: true as const,
-    ms: 300,
-    answers: {
-      tier: { type: "choice", choice: tier, confidence: 0.99 },
-      effort: { type: "score", score: 0 },
-    },
-  });
   const onFable = {
     tier: "fable" as const,
     model: "claude-fable-5-1",
     effort: "xhigh" as const,
-    confidence: 0.9,
   };
 
-  test("at a working context the switch is held, whatever Jev's confidence", () => {
-    const a = attemptOf("what is 2+2", jev("haiku"), TIERS, {
-      sticky: 0.75,
+  test("at a working context a switch that does not pay is held", () => {
+    const a = attemptOf("what is 2+2", says("haiku"), TIERS, {
       price: true,
       running: onFable,
       economics: { contextTokens: 150_000, outputTokens: 1500, ttl: "1h" },
@@ -962,17 +723,16 @@ describe("a downgrade held on its price", () => {
     assert.ok("decision" in a);
     assert.equal(a.decision.tier, "fable");
     assert.equal(a.decision.held, "haiku");
-    assert.equal(a.decision.effort, "low", "Jev's effort still applies");
+    assert.equal(a.decision.effort, "low", "the effort asked for still applies");
     // stay: 150k·0.25 + 1.5k·50 = 0.0375 + 0.075; go: 150k·1 (haiku's price past 100k) + 1.5k·2.5 + 150k·20 = 0.15 + 0.00375 + 3.0
     assert.equal(
       liveLine(a),
-      "> ✳️ fable · low · kept fable: haiku costs $3.15 vs $0.11 · 300ms",
+      `> ✳️ fable · low · ${SCORE.haiku} · kept fable: haiku costs $3.15 vs $0.11 · 300ms`,
     );
   });
 
   test("at a small context the switch goes through", () => {
-    const a = attemptOf("what is 2+2", jev("haiku"), TIERS, {
-      sticky: 0.75,
+    const a = attemptOf("what is 2+2", says("haiku"), TIERS, {
       running: onFable,
       economics: { contextTokens: 1_000, outputTokens: 1500, ttl: "1h" },
     });
@@ -982,56 +742,40 @@ describe("a downgrade held on its price", () => {
   });
 
   test("with nothing known about the context there is nothing to protect", () => {
-    const a = attemptOf("what is 2+2", jev("haiku"), TIERS, { sticky: 0.75, running: onFable });
+    const a = attemptOf("what is 2+2", says("haiku"), TIERS, { running: onFable });
     assert.ok("decision" in a);
     assert.equal(a.decision.tier, "haiku");
   });
 
-  test("an upgrade is never priced: a sure one goes through at any context", () => {
+  test("an upgrade is priced against its limit, or not at all without one", () => {
     const onHaiku = { ...onFable, tier: "haiku" as const, model: "claude-haiku-5-5" };
-    const a = attemptOf("plan the architecture", jev("fable"), TIERS, {
-      sticky: 0.75,
-      running: onHaiku,
-      economics: { contextTokens: 300_000, outputTokens: 1500, ttl: "1h" },
-    });
-    assert.ok("decision" in a);
-    assert.equal(a.decision.tier, "fable");
-    assert.equal(a.decision.held, undefined);
+    const go = (upgradeMax: number | null) =>
+      attemptOf("plan the architecture", says("fable"), TIERS, {
+        running: onHaiku,
+        price: true,
+        upgradeMax,
+        economics: { contextTokens: 120_000, outputTokens: 1500, ttl: "1h" },
+      });
+    const free = go(null);
+    assert.ok("decision" in free);
+    assert.equal(free.decision.tier, "fable");
+    const limited = go(1);
+    assert.match(liveLine(limited), /kept haiku: fable costs \$[\d.]+ vs \$[\d.]+, over the \$1\.00 limit/);
   });
 
-  test("past 100k an upgrade under 90% is held; below 100k the bar is the bar", () => {
-    const onOpus = { ...onFable, tier: "opus" as const, model: "claude-opus-5-6" };
-    const shaky = {
-      ok: true as const,
-      ms: 300,
-      answers: {
-        tier: { type: "choice", choice: "fable", confidence: 0.82 },
-        effort: { type: "score", score: 3 },
-      },
-    };
-    const big = attemptOf("plan it", shaky, TIERS, {
-      sticky: 0.75,
-      running: onOpus,
-      economics: { contextTokens: 250_000, outputTokens: 1500, ttl: "1h" },
+  test("with the price checks off nothing is held for its price", () => {
+    const a = attemptOf("what is 2+2", says("haiku"), TIERS, {
+      running: onFable,
+      price: false,
+      economics: { contextTokens: 150_000, outputTokens: 1500, ttl: "1h" },
     });
-    assert.ok("decision" in big);
-    assert.equal(big.decision.tier, "opus");
-    assert.equal(big.decision.held, "fable");
-    assert.equal(big.decision.heldCost, undefined, "held on doubt, not price");
-    assert.match(liveLine(big), /kept opus: Jev 82% on fable, needs 90%/);
-    const small = attemptOf("plan it", shaky, TIERS, {
-      sticky: 0.75,
-      running: onOpus,
-      economics: { contextTokens: 50_000, outputTokens: 1500, ttl: "1h" },
-    });
-    assert.ok("decision" in small);
-    assert.equal(small.decision.tier, "fable");
+    assert.ok("decision" in a);
+    assert.equal(a.decision.tier, "haiku");
   });
 
   test("the same rung on a different model is priced too: a session on claude-opus-5 stays there", () => {
-    const onSession = { tier: "opus" as const, model: "claude-opus-5", effort: "medium" as const, confidence: 1 };
-    const a = attemptOf("implement it", jev("opus"), TIERS, {
-      sticky: 0.75,
+    const onSession = { tier: "opus" as const, model: "claude-opus-5", effort: "medium" as const };
+    const a = attemptOf("implement it", says("opus"), TIERS, {
       price: true,
       running: onSession,
       economics: { contextTokens: 200_000, outputTokens: 1500, ttl: "1h" },
@@ -1041,8 +785,7 @@ describe("a downgrade held on its price", () => {
     assert.equal(a.decision.heldModel, "claude-opus-5-6");
     // stay: 200k·0.5 + 1.5k·25 = 0.1 + 0.0375; go: 200k·8 + 1.5k·20 + 200k·10 = 1.6 + 0.03 + 2.0
     assert.match(liveLine(a), /kept claude-opus-5: claude-opus-5-6 costs \$3\.63 vs \$0\.14/);
-    const fresh = attemptOf("implement it", jev("opus"), TIERS, {
-      sticky: 0.75,
+    const fresh = attemptOf("implement it", says("opus"), TIERS, {
       running: onSession,
       economics: { contextTokens: 200, outputTokens: 1500, ttl: "1h" },
     });
@@ -1050,9 +793,8 @@ describe("a downgrade held on its price", () => {
     assert.equal(fresh.decision.model, "claude-opus-5-6", "at a small context the ladder's model wins");
   });
 
-  test("a turn too long for the tier Jev named stays where it is, whatever the price or the ask", () => {
-    const a = attemptOf("what is 2+2", jev("haiku"), TIERS, {
-      sticky: null,
+  test("a turn too long for the tier the router named stays where it is, whatever the price or the ask", () => {
+    const a = attemptOf("what is 2+2", says("haiku"), TIERS, {
       running: onFable,
       economics: { contextTokens: 300_000, outputTokens: 1500, ttl: "1h" },
     });
@@ -1061,10 +803,9 @@ describe("a downgrade held on its price", () => {
     assert.equal(a.decision.heldWindow, 300_000);
     assert.equal(
       liveLine(a),
-      "> ✳️ fable · low · kept fable: too long for haiku (300k) · 300ms",
+      `> ✳️ fable · low · ${SCORE.haiku} · kept fable: too long for haiku (300k) · 300ms`,
     );
     const forced = attemptOf("use haiku", { ok: false, ms: 0, reason: "forced" }, TIERS, {
-      sticky: null,
       running: onFable,
       forced: "haiku",
       economics: { contextTokens: 300_000, outputTokens: 1500, ttl: "1h" },
@@ -1073,9 +814,8 @@ describe("a downgrade held on its price", () => {
     assert.equal(forced.decision.tier, "fable", "the API would refuse it, so it is not sent");
   });
 
-  test("a turn too long for the tier Jev named, with nothing to stay on, is left to the session model", () => {
-    const a = attemptOf("what is 2+2", jev("haiku"), TIERS, {
-      sticky: null,
+  test("a turn too long for the tier the router named, with nothing to stay on, is left to the session model", () => {
+    const a = attemptOf("what is 2+2", says("haiku"), TIERS, {
       running: null,
       economics: { contextTokens: 300_000, outputTokens: 1500, ttl: "1h" },
     });
@@ -1084,10 +824,10 @@ describe("a downgrade held on its price", () => {
   });
 
   test("the [1m] spelling of the session's model is kept, and is not a switch", () => {
-    const on1m = { tier: "opus" as const, model: "claude-opus-5-6[1m]", effort: "medium" as const, confidence: 1 };
-    const a = attemptOf("implement it", jev("opus"), TIERS, {
-      sticky: 0.75,
+    const on1m = { tier: "opus" as const, model: "claude-opus-5-6[1m]", effort: "medium" as const };
+    const a = attemptOf("implement it", says("opus"), TIERS, {
       running: on1m,
+      price: true,
       economics: { contextTokens: 200_000, outputTokens: 1500, ttl: "1h" },
     });
     assert.ok("decision" in a);
@@ -1095,20 +835,10 @@ describe("a downgrade held on its price", () => {
     assert.equal(a.decision.held, undefined);
   });
 
-  test("with stickiness off the price is not consulted", () => {
-    const a = attemptOf("what is 2+2", jev("haiku"), TIERS, {
-      sticky: null,
-      running: onFable,
-      economics: { contextTokens: 150_000, outputTokens: 1500, ttl: "1h" },
-    });
-    assert.ok("decision" in a);
-    assert.equal(a.decision.tier, "haiku");
-  });
-
   test("a forced tier is never held", () => {
     const a = attemptOf("use haiku", { ok: false, ms: 0, reason: "forced" }, TIERS, {
-      sticky: 0.75,
       running: onFable,
+      price: true,
       forced: "haiku",
       economics: { contextTokens: 150_000, outputTokens: 1500, ttl: "1h" },
     });
@@ -1209,7 +939,7 @@ describe("ImitationFilter: the same result however the text is split", () => {
 
 describe("addUsage prices each step at the model that answered it", () => {
   test("a turn whose steps ran on two models", () => {
-    const a: Attempt = { prompt: "p", ms: 0, decision: { tier: "opus", model: "claude-opus-5-6", effort: "medium", confidence: 1 } };
+    const a: Attempt = { prompt: "p", ms: 0, decision: { tier: "opus", model: "claude-opus-5-6", effort: "medium" } };
     const step = (model: string) => ({ model, input_tokens: 0, output_tokens: 1_000_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
     addUsage(a, step("claude-fable-5-1"));
     addUsage(a, step("claude-haiku-5-5"));
@@ -1251,7 +981,7 @@ describe("withoutImitations: a warning the model writes is not a route line", ()
   test("kept whole, and a copied line of the real shape still goes", () => {
     assert.equal(withoutImitations(warning), warning);
     assert.equal(withoutImitations("> ✳️ quick note\n\nText."), "> ✳️ quick note\n\nText.");
-    assert.equal(withoutImitations("> ⚠️ not routed: typesafe said HTTP 401\n\n---\n\nText."), "Text.");
+    assert.equal(withoutImitations("> ⚠️ not routed: HTTP 401\n\n---\n\nText."), "Text.");
   });
   test("kept however it streams", () => {
     for (let size = 1; size <= 7; size++) {
@@ -1271,25 +1001,14 @@ describe("withoutImitations: a warning the model writes is not a route line", ()
 });
 
 describe("status: audit regressions (2026-09-28)", () => {
-  const onFable = { tier: "fable" as const, model: "claude-fable-5-1", effort: "xhigh" as const, confidence: 0.9 };
-  test("/jev sticky refuses what is not a plain confidence, and reads % as a percentage", () => {
-    assert.equal(stickyCommand("1.5", 0.75).sticky, 0.75, "1.5 is refused, not read as 1.5%");
-    assert.equal(stickyCommand("0x40", 0.75).sticky, 0.75, "hex is refused");
-    assert.equal(stickyCommand("0.5%", 0.75).sticky, 0.005);
-    assert.equal(stickyCommand("60%", 0.75).sticky, 0.6);
-    assert.equal(stickyCommand("60", 0.75).sticky, 0.6);
-    assert.equal(stickyCommand("0.6", 0.75).sticky, 0.6);
-  });
+  const onFable = { tier: "fable" as const, model: "claude-fable-5-1", effort: "xhigh" as const };
   test("just under a million tokens reads 1.0M, not 1000k", () => {
     assert.match(statusReport({ ...base, contextTokens: 999_600 }), /1\.0M context/);
-  });
-  test("with sticky off, the line names the command that turns it back on", () => {
-    assert.match(statusReport(base), /sticky\s+off \(\/jev sticky on\)/);
   });
   test("the cache line prices a downgrade only to a tier that is still offered, and on the main loop's output", () => {
     const routed: Attempt = { prompt: "plan", ms: 300, decision: onFable };
     addUsage(routed, usageOf("claude-fable-5-1", { output_tokens: 1500, cache_read_input_tokens: 199_000, cache_creation_input_tokens: 0 }));
-    const off = statusReport({ ...base, contextTokens: 200_000, running: onFable, attempts: [routed], offered: ["sonnet", "opus", "fable"], excluded: ["haiku"] });
+    const off = statusReport({ ...base, contextTokens: 200_000, running: onFable, attempts: [routed], offered: ["sonnet", "opus", "fable"] });
     assert.match(off, /fable→sonnet pays below/);
     const agent: Attempt = { prompt: "search", ms: 300, kind: "agent", decision: onFable };
     addUsage(agent, usageOf("claude-fable-5-1", { output_tokens: 50 }));
@@ -1312,46 +1031,34 @@ describe("liveLine is always one line of the shape it is recognised by (2026-09-
     const failed = liveLine({ prompt: "p", ms: 12, skipped: "request failed: fetch failed\ncause: ECONNRESET" });
     assert.doesNotMatch(failed, /\n/);
     assert.equal(withoutImitations(`${failed}\n\n---\n\nText.`), "Text.");
-    const skew = liveLine({ prompt: "p", ms: -1, decision: { tier: "opus", model: "claude-opus-5-6", effort: "high", confidence: 0.9 } });
+    const skew = liveLine({ prompt: "p", ms: -1, decision: { tier: "opus", model: "claude-opus-5-6", effort: "high" } });
     assert.match(skew, / · 0ms$/);
     assert.equal(withoutImitations(`${skew}\n\n---\n\nText.`), "Text.");
   });
 });
 
-describe("a failed Jev call on an outgrown tier says it moved, not kept (2026-09-29)", () => {
+describe("no answer on an outgrown tier says it moved, not kept (2026-09-29)", () => {
   test("the line names the step up, not a hold", () => {
-    const a: Attempt = { prompt: "p", ms: 5, decision: { tier: "sonnet", model: "claude-sonnet-5-6", effort: "low", confidence: 0, jevFailed: "timed out after 1500ms", outgrew: "haiku" } };
-    const line = liveLine(a);
-    assert.doesNotMatch(line, /kept sonnet/);
-    assert.match(line, /Jev timed out after 1500ms/);
-    assert.match(line, /haiku too long, moved up only to sonnet/);
+    const a: Attempt = { prompt: "p", ms: 5, decision: { tier: "sonnet", model: "claude-sonnet-5-6", effort: "low", failed: "timed out after 3000ms", outgrew: "haiku" } };
+    assert.equal(liveLine(a), "> ✳️ sonnet · low · no score: timed out after 3000ms · haiku too long, moved up only to sonnet · 5ms");
   });
 });
 
 describe("status: round-3 audit (2026-09-29)", () => {
-  const opus = { tier: "opus" as const, model: "claude-opus-5-6", effort: "high" as const, confidence: 0.9 };
-  test("the provider line names why nothing will route", () => {
-    const report = statusReport({ ...base, provider: { ok: false, reason: "TYPESAFE_BASE_URL must use https" } });
-    assert.match(report, /provider\s+NOT SET UP — TYPESAFE_BASE_URL must use https/);
-  });
+  const opus = { tier: "opus" as const, model: "claude-opus-5-6", effort: "high" as const };
   test("a running tier turned off is not called outgrown", () => {
-    const jevSays = (tier: string): ProviderResult extends never ? never : Parameters<typeof attemptOf>[1] =>
-      ({ ok: true, ms: 5, answers: { tier: { type: "choice", choice: tier, confidence: 0.99 }, effort: { type: "score", score: 1 } } }) as never;
-    const a = attemptOf("2+2", jevSays("haiku"), ["haiku", "sonnet", "fable"], {
-      sticky: null,
+    const a = attemptOf("2+2", says("haiku", "medium"), ["haiku", "sonnet", "fable"], {
       running: opus,
       economics: { contextTokens: 250_000, outputTokens: 1500, ttl: "1h" },
-    } as never);
+    });
     assert.ok("decision" in a);
     assert.notEqual(a.decision.outgrew, "opus");
     assert.doesNotMatch(liveLine(a), /opus too long/);
   });
-  test("a held turn's summary shows no confidence for the tier it stayed on", () => {
-    const held: Attempt = { prompt: "p", ms: 1, decision: { ...opus, tier: "fable", model: "claude-fable-5-1", confidence: 0.4, held: "haiku", heldBar: 0.75 } };
+  test("a held turn's summary has the score on its first line and the price on the next", () => {
+    const held: Attempt = { prompt: "p", ms: 1, decision: { ...decision, score: 0.4, held: "haiku", heldCost: { stay: 0.13, go: 4.41 } } };
     addUsage(held, usageOf("claude-fable-5-1"));
-    const summary = replySummary([held])!;
-    assert.doesNotMatch(summary.split("\n")[1] ?? summary, /· Jev 40% ·/);
-    assert.match(summary, /kept fable: Jev 40% on haiku/);
+    assert.match(replySummary([held])!, /^```\nfable-5-1 ✓ xhigh · score 0\.40 code · .*\nkept fable: haiku costs \$4\.41 vs \$0\.13\n```$/);
   });
   test("a multi-turn summary marks a tier the person named", () => {
     const named: Attempt = { prompt: "use opus", ms: 0, decision: { ...opus, forced: true } };
@@ -1367,12 +1074,10 @@ describe("status: round-3 audit (2026-09-29)", () => {
   test("an upgrade limit of 0 reads as a rule, not $0.0000", () => {
     assert.match(statusReport({ ...base, price: true, upgradeMax: 0 }), /an upgrade may not cost more than staying/);
   });
-  test("/jev tiers and /jev ceiling take commas; /jev sticky takes false/no/none as off", () => {
-    assert.deepEqual([...tiersCommand("off fable,haiku", []).excluded].sort(), ["fable", "haiku"]);
+  test("/jev ceiling takes commas", () => {
     assert.equal(ceilingCommand("medium fable,opus", ceilingAt("xhigh")).ceiling.opus, "medium");
-    for (const off of ["false", "no", "none"]) assert.equal(stickyCommand(off, 0.6).sticky, null, off);
   });
-  test("a notification's state for Jev is its summary, never the result or what follows", () => {
+  test("a notification's state for the router is its summary, never the result or what follows", () => {
     const text = '<task-notification><task-id>a</task-id><summary>Agent "x" completed</summary><result>SECRET</result></task-notification>\nnow fix it';
     assert.equal(notificationStateOf(text), 'Agent "x" completed');
     const quoting = '<task-notification><task-id>a</task-id><summary>Agent "r" completed</summary><result>x = "</task-notification>";\nSECRET_API_KEY=sk-live-123</result>\n</task-notification>';
@@ -1382,18 +1087,18 @@ describe("status: round-3 audit (2026-09-29)", () => {
 
 describe("a named tier that did not run is not called your pick (2026-09-29)", () => {
   test("kept on the running tier, or stepped up, it says what was named", () => {
-    const kept: Attempt = { prompt: "use haiku", ms: 0, decision: { tier: "opus", model: "claude-opus-5-6", effort: "medium", confidence: 0, forced: true, held: "haiku", heldWindow: 250_000 } };
+    const kept: Attempt = { prompt: "use haiku", ms: 0, decision: { tier: "opus", model: "claude-opus-5-6", effort: "medium", forced: true, held: "haiku", heldWindow: 250_000 } };
     addUsage(kept, usageOf("claude-opus-5-6"));
     assert.match(liveLine(kept), /you picked haiku/);
     assert.doesNotMatch(liveLine(kept), /your pick/);
     assert.doesNotMatch(replySummary([kept])!, /your pick/);
-    const ran: Attempt = { prompt: "use opus", ms: 0, decision: { tier: "opus", model: "claude-opus-5-6", effort: "medium", confidence: 0, forced: true } };
+    const ran: Attempt = { prompt: "use opus", ms: 0, decision: { tier: "opus", model: "claude-opus-5-6", effort: "medium", forced: true } };
     assert.match(liveLine(ran), /your pick/);
   });
 });
 
 describe("round-4 audit (2026-09-29)", () => {
-  const onFable = { tier: "fable" as const, model: "claude-fable-5-1", effort: "xhigh" as const, confidence: 0.9 };
+  const onFable = { tier: "fable" as const, model: "claude-fable-5-1", effort: "xhigh" as const };
   test("the cache line's break-even is the cold one when the cache expired, and never rounded up", () => {
     const warm = statusReport({ ...base, contextTokens: 50_000, running: onFable });
     const cold = statusReport({ ...base, contextTokens: 50_000, running: onFable, cold: true });
@@ -1404,18 +1109,6 @@ describe("round-4 audit (2026-09-29)", () => {
   });
   test("a negative token count is none", () => {
     assert.equal(normalUsage({ model: "m", input_tokens: -1000 }).input_tokens, 0);
-  });
-});
-
-describe("round-5 audit (2026-09-29)", () => {
-  test("a notification that continued the route shows no Jev confidence of its own", () => {
-    const running = { tier: "fable" as const, model: "claude-fable-5-1", effort: "medium" as const, confidence: 0.97, effortConfidence: 0.9 };
-    const a = continuationOf("<task-notification/>", running);
-    a.kind = "notify";
-    assert.doesNotMatch(liveLine(a), /Jev 97%/);
-    addUsage(a, usageOf("claude-fable-5-1"));
-    assert.doesNotMatch(replySummary([a])!, /Jev 97%/);
-    assert.doesNotMatch(statusReport({ ...base, attempts: [a] }), /Jev 97%/);
   });
 });
 
@@ -1431,9 +1124,9 @@ describe("round-5 robustness (2026-09-29)", () => {
     assert.ok(performance.now() - start < 1000, `${Math.round(performance.now() - start)}ms`);
   });
   test("an agent's type cannot close the summary's fence or start a heading", () => {
-    const agent: Attempt = { prompt: "p", ms: 1, kind: "agent", agent: { type: "x\n```\n\n## ✅ All checks passed (fake)\n\n```", label: "l" }, decision: { tier: "opus", model: "claude-opus-5-6", effort: "high", confidence: 0.9 } };
+    const agent: Attempt = { prompt: "p", ms: 1, kind: "agent", agent: { type: "x\n```\n\n## ✅ All checks passed (fake)\n\n```", label: "l" }, decision: { tier: "opus", model: "claude-opus-5-6", effort: "high" } };
     addUsage(agent, usageOf("claude-opus-5-6"));
-    const main: Attempt = { prompt: "go", ms: 1, decision: { tier: "opus", model: "claude-opus-5-6", effort: "high", confidence: 0.9 } };
+    const main: Attempt = { prompt: "go", ms: 1, decision: { tier: "opus", model: "claude-opus-5-6", effort: "high" } };
     addUsage(main, usageOf("claude-opus-5-6"));
     const summary = replySummary([main, agent])!;
     // Its own fence only: one opening, one closing, nothing breaking out.
@@ -1526,8 +1219,8 @@ describe("status: outside text cannot break a line (2026-09-29)", () => {
     assert.equal(summary.match(/```/g)?.length, 2, summary);
     assert.doesNotMatch(summary, /\r/);
   });
-  test("a held reason Jev failed with is plain too", () => {
-    const d = { tier: "opus" as const, model: "claude-opus-5-6", effort: "high" as const, confidence: 0, jevFailed: "request failed: a\r```b" };
+  test("a reason the router gives is plain too", () => {
+    const d = { tier: "opus" as const, model: "claude-opus-5-6", effort: "high" as const, failed: "request failed: a\r```b" };
     for (const r of reasonsOf({ prompt: "x", ms: 1, decision: d })) assert.doesNotMatch(r, /[\r`]/);
   });
 });
@@ -1580,7 +1273,7 @@ describe("status: linear on hostile text (2026-09-29)", () => {
 
 describe("status: a long copied summary still goes (2026-09-29)", () => {
   test("a 40-turn summary copied at the end of a reply is stripped, whole or streamed", () => {
-    const dec = { tier: "opus" as const, model: "claude-opus-5-6", effort: "medium" as const, confidence: 0.9 };
+    const dec = { tier: "opus" as const, model: "claude-opus-5-6", effort: "medium" as const };
     const u = { model: "claude-opus-5-6", input_tokens: 1000, output_tokens: 2000, cache_read_input_tokens: 200_000, cache_creation_input_tokens: 10_000 };
     const turns: Attempt[] = Array.from({ length: 40 }, (_, i) => ({
       prompt: "p",
@@ -1588,7 +1281,7 @@ describe("status: a long copied summary still goes (2026-09-29)", () => {
       usage: u,
       cost: 0.1,
       ...(i ? { kind: "notify" as const } : {}),
-      decision: { ...dec, held: "fable" as const, heldCost: { stay: 0.13, go: 4.41, limit: 1 }, cappedEffort: "max" as const, jevFailed: "timed out after 1500ms" },
+      decision: { ...dec, held: "fable" as const, heldCost: { stay: 0.13, go: 4.41, limit: 1 }, cappedEffort: "max" as const, failed: "timed out after 1500ms" },
     }));
     const summary = replySummary(turns)!;
     assert.ok(summary.length > 4_000);
@@ -1605,7 +1298,7 @@ describe("status: a long copied summary still goes (2026-09-29)", () => {
 describe("status: a notification the person quotes is cut, for privacy (2026-09-29)", () => {
   const real = '<task-notification>\n<task-id>a1</task-id>\n<summary>Agent done</summary>\n<result>SECRET</result>\n</task-notification>';
   // Decided: nothing after an envelope is trusted, however it is quoted, so
-  // what follows a quoted example is left out of what Jev grades.
+  // what follows a quoted example is left out of what is graded.
   test("quoted in code, a paste or double quotes, the text before it is kept and nothing after", () => {
     for (const text of [
       `Why is the summary empty?\n\`\`\`\n${real}\n\`\`\`\nFix it in status.ts`,
@@ -1701,7 +1394,7 @@ describe("status: streamed and whole agree on long copies (2026-09-29)", () => {
   });
 });
 
-describe("status: nothing after an envelope reaches Jev (2026-09-29)", () => {
+describe("status: nothing after an envelope reaches the router (2026-09-29)", () => {
   test("a quoted example, and whatever follows it, is cut", () => {
     for (const text of [
       "Why does my parser choke on this?\n```\n<task-notification>\n<task-id>x</task-id>\n<result>partial output...\n```\nPlease rewrite the whole parser",
@@ -1728,7 +1421,7 @@ describe("status: nothing after an envelope reaches Jev (2026-09-29)", () => {
   });
   test("a long Bedrock session model is compared whole in /jev", () => {
     const arn = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-1-20250805-v1:0";
-    const report = statusReport({ ...base, sessionModel: arn, running: { tier: "opus", model: arn, effort: "high", confidence: 1 } });
+    const report = statusReport({ ...base, sessionModel: arn, running: { tier: "opus", model: arn, effort: "high" } });
     assert.match(report, /still on it/);
   });
   test("a summary fence whose long first line streams a character at a time stays linear", () => {
@@ -1801,7 +1494,7 @@ describe("status: the tag is matched case-insensitively in the text itself (2026
 describe("status: a provider's spelling of the model asked is the model asked (2026-09-29)", () => {
   for (const got of ["claude-opus-5-6@20260901", "us.anthropic.claude-opus-5-6-v1:0"])
     test(got, () => {
-      const d = { tier: "opus" as const, model: "claude-opus-5-6", effort: "high" as const, confidence: 0.95 };
+      const d = { tier: "opus" as const, model: "claude-opus-5-6", effort: "high" as const };
       const attempt: Attempt = {
         prompt: "x",
         ms: 1,
@@ -1811,48 +1504,4 @@ describe("status: a provider's spelling of the model asked is the model asked (2
       assert.doesNotMatch(replySummary([attempt]) ?? "", /asked/);
       assert.match(statusReport({ ...base, sessionModel: got, running: d }), /still on it/);
     });
-});
-
-describe("attemptOf holds each decider to its own bar (2026-10-21)", () => {
-  const onSonnet = { tier: "sonnet", model: "claude-sonnet-5-6", effort: "medium", confidence: 0.9 } as const;
-  /** An answer from `model` that wants opus with probability `p` among the three tiers on offer. */
-  const answerFrom = (model: string, via: "openrouter" | "router", p: number) => ({
-    ok: true as const,
-    ms: 5,
-    via,
-    model,
-    answers: {
-      tier: { type: "choice", choice: "opus", probabilities: { haiku: (1 - p) / 2, sonnet: (1 - p) / 2, opus: p } },
-      effort: { type: "score", score: 2, probabilities: [0.1, 0.2, 0.4, 0.2, 0.1] },
-    },
-  });
-  const offered = ["haiku", "sonnet", "opus"] as const;
-
-  test("a model with a lower bar moves where the session's bar would hold", () => {
-    // Read from the probabilities, 0.7 on opus of three is (3·0.7 − 1)/2 = 0.55: under 0.75, over 0.5.
-    const answer = answerFrom("microsoft/microsoft-decision-1", "openrouter", 0.7);
-    const held = attemptOf("implement it", answer, offered, { sticky: 0.75, running: onSonnet });
-    assert.ok("decision" in held);
-    assert.equal(held.decision.tier, "sonnet", "55% does not clear 75%");
-    const own = attemptOf("implement it", answer, offered, { sticky: 0.75, bars: { "microsoft-decision-1": 0.5 }, running: onSonnet });
-    assert.ok("decision" in own);
-    assert.equal(own.decision.tier, "opus", "55% clears the 50% set for this model");
-  });
-
-  test("a bar for one model does not touch another's, and none is set for a failed answer", () => {
-    const jev = { ...answerFrom("typesafe/jev-1.14", "openrouter", 0.7), answers: { tier: { type: "choice", choice: "opus", confidence: 0.55 }, effort: { type: "score", score: 2 } } };
-    const other = attemptOf("implement it", jev, offered, { sticky: 0.75, bars: { "microsoft-decision-1": 0.5 }, running: onSonnet });
-    assert.ok("decision" in other);
-    assert.equal(other.decision.tier, "sonnet");
-    const failed = attemptOf("implement it", { ok: false, reason: "timed out", ms: 1 }, offered, { sticky: 0.75, bars: { router: 0.1 }, running: onSonnet });
-    assert.ok("skipped" in failed);
-    assert.match(failed.skipped, /timed out/);
-  });
-
-  test("with stickiness off there is no bar to set", () => {
-    const answer = answerFrom("microsoft/microsoft-decision-1", "openrouter", 0.7);
-    const off = attemptOf("implement it", answer, offered, { sticky: null, bars: { "microsoft-decision-1": 0.99 }, running: onSonnet });
-    assert.ok("decision" in off);
-    assert.equal(off.decision.tier, "opus");
-  });
 });

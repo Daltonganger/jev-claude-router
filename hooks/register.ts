@@ -1,82 +1,5 @@
 import type { On } from "claude-code";
 
-import {
-  askJev,
-  askJevChain,
-  askJevRace,
-  messageOf,
-  preferOf,
-  staggerOf,
-  timeoutOf,
-  type HttpInitLike,
-  type HttpResponseLike,
-  type StateSource,
-  type Try,
-} from "./jev.ts";
-import { labelOf, withLabel } from "./label.ts";
-import { assignmentsOf, BUILTIN_WORDINGS, unknownNames, wordingFor } from "./wording.ts";
-import {
-  entryOf,
-  ledgerKey,
-  label as labelLedger,
-  labelReply,
-  ledgerOn,
-  prune as pruneLedger,
-  put as putLedger,
-  readSince,
-  statsOf,
-  statsReport,
-  windowOf,
-  withUsage,
-  type LedgerEntry,
-  type Store as LedgerStore,
-} from "./ledger.ts";
-import {
-  TIER_ALIAS,
-  MODEL_ID,
-  asAsked,
-  capTo,
-  ceilingAt,
-  ceilingOf,
-  effortNamed,
-  excludedTiers,
-  firstTurnEffort,
-  flagOff,
-  isContinuation,
-  isEngineNudge,
-  notifyContinueOf,
-  priceCheckOf,
-  upgradeMaxOf,
-  offeredTiers,
-  overrideAllowedOf,
-  PLAN_NOTES,
-  PLAN_OFFERS,
-  barsOf,
-  confidenceShareOf,
-  nextOfferChange,
-  planExclusions,
-  planOf,
-  planOfferNote,
-  setEffortSupport,
-  setLadderModels,
-  withoutOlderModels,
-  MODEL_OF,
-  parseOverride,
-  skipsRouter,
-  sessionDecision,
-  stickyOf,
-  thresholdOf,
-  tierFilter,
-  DEFAULT_CEILING,
-  EFFORTS,
-  TIERS,
-  type Bars,
-  type Ceiling,
-  type Decision,
-  type Effort,
-  type Tier,
-} from "./policy.ts";
-import type { CatalogPlan } from "./catalog.ts";
 import { cacheLabel, cacheReport, cacheSummaryLine, cacheTimerOn, currentMark, leftMs, noteCache, withCacheLabel, withCacheSummary, type CacheMark, type CacheUsage } from "./cachetimer.ts";
 import {
   decorateAssistantText,
@@ -91,130 +14,89 @@ import {
   type DisplayMode,
   type MessageDecoration,
 } from "./display.ts";
+import { labelOf, withLabel } from "./label.ts";
 import {
-  tierOfModel,
-  baseModel,
-  priceOfModel,
-  sameModelAs,
-  setOverlay,
-  setSyncedWindows,
-  ttlOf,
-  usageCost,
-  type Ttl,
-} from "./pricing.ts";
-import { adoptModels, loadModels, modelsLine, type Adoption, type ModelInfo, type ModelsResult } from "./models.ts";
-import {
-  catalogLine,
-  catalogOnOf,
-  catalogTtlOf,
-  catalogUrlOf,
-  loadCatalog,
-  overlayOf,
-  type Catalog,
-  type CatalogStore,
-  type LoadResult,
-} from "./catalog.ts";
-import {
-  pack,
-  SNAPSHOT_PREFIX,
   orphanOwnerKeys,
+  pack,
   savedAtOf,
+  SNAPSHOT_PREFIX,
   SNAPSHOTS_KEPT,
   staleKeys,
   unpack,
-  OVERRIDABLE,
   type Overridable,
   type State,
 } from "./persist.ts";
-import { providersOf, type ProviderOk, type ProviderResult } from "./provider.ts";
 import {
-  compactOnOf,
-  compactTimeoutOf,
-  minReductionOf,
-  pruneTranscript,
-  shortOf,
-  type Compaction,
-} from "./compactor.ts";
-import { messageChars } from "./compaction/compact.ts";
+  asAsked,
+  capTo,
+  ceilingAt,
+  ceilingOf,
+  DEFAULT_CEILING,
+  effortNamed,
+  EFFORTS,
+  excludedTiers,
+  firstTurnEffort,
+  isEngineNudge,
+  MODEL_ID,
+  MODEL_OF,
+  offeredTiers,
+  overrideAllowedOf,
+  parseOverride,
+  PLAN_EXCLUDES,
+  planOf,
+  priceCheckOf,
+  sessionDecision,
+  skipsRouter,
+  TIER_ALIAS,
+  TIERS,
+  upgradeMaxOf,
+  type Ceiling,
+  type Decision,
+  type Effort,
+  type Plan,
+  type Tier,
+} from "./policy.ts";
+import { sameModelAs, tierOfModel, ttlOf, usageCost, type Ttl } from "./pricing.ts";
+import { askRouter, routerOf, type AskArgs, type Asked, type HttpInitLike, type HttpResponseLike, type Router } from "./router.ts";
 import {
   addUsage,
   announceReply,
   attemptOf,
   carriedOf,
   ceilingCommand,
-  normalUsage,
   continuationOf,
   continuationSkipped,
-  routerBypassed,
+  FOOTER_SEPARATOR,
+  hasNotification,
   HISTORY_LIMIT,
+  ImitationFilter,
+  isRouteLine,
   kept,
   liveLine,
-  FOOTER_SEPARATOR,
-  REPLY_SEPARATOR,
+  normalUsage,
   notificationOf,
   notificationStateOf,
-  hasNotification,
   notificationTaskOf,
+  REPLY_SEPARATOR,
   replySummary,
+  routerBypassed,
   spawnAttemptOf,
   statusReport,
-  stickyCommand,
   tiersCommand,
   toggleReply,
   TYPICAL_OUTPUT_TOKENS,
   unknownCommandReply,
-  ImitationFilter,
-  isRouteLine,
-  words,
   type AgentTag,
   type Attempt,
 } from "./status.ts";
 
-/** The slice of the engine a Jev call needs; every hook's `$` has it. */
-type LedgerEngine = {
-  store: {
-    get: (key: string) => Promise<unknown>;
-    set: (key: string, value: unknown) => Promise<unknown>;
-    delete: (key: string) => Promise<unknown>;
-    keys: () => Promise<string[]>;
-  };
-};
-
-/** The store as the ledger takes it: the engine's members are called, never passed (see the loader test). */
-function ledgerStore($: LedgerEngine): LedgerStore {
-  return {
-    get: (key) => $.store.get(key),
-    set: (key, value) => $.store.set(key, value),
-    delete: (key) => $.store.delete(key),
-    keys: () => $.store.keys(),
-  };
-}
-
-/**
- * Writes a ledger record into its session's day, then keeps the ledger to its
- * days and cap when `prune` (hourly while a session runs, not only at its
- * start). A full store must not cost the turn, so a failed write does not
- * throw: it is answered with its reason, for `/jev stats` to say what is
- * missing. A failed prune loses nothing, and the next one tries again.
- */
-async function writeLedger($: LedgerEngine, record: { key: string; entry: LedgerEntry }, prune: boolean): Promise<string | null> {
-  let reason: string | null = null;
-  try {
-    await putLedger(ledgerStore($), record.entry, record.key);
-  } catch (error) {
-    reason = words(messageOf(error)).slice(0, 80);
-  }
-  if (prune) await pruneLedger(ledgerStore($), Date.now()).catch(() => 0);
-  return reason;
-}
-
+/** The slice of the engine the settings and a router call need; every hook's `$` has it. */
 type Engine = {
   env: { get: (key: string) => Promise<string | undefined> };
   http: {
     fetch: (url: string, init?: HttpInitLike) => Promise<HttpResponseLike>;
   };
   clock: { sleep: (ms: number, options?: { signal?: AbortSignal }) => Promise<unknown> };
-  store: CatalogStore;
 };
 
 /** The stamp of the copy that holds a session, from its owner record, or null. */
@@ -358,18 +240,6 @@ const ORPHAN_OWNER_MS = 24 * 60 * 60 * 1000;
 const MID_TURN_SAVE_MS = 5_000;
 
 /**
- * How many messages a transcript may have gained since it was scored for
- * the scoring to be reused with them appended: within the newest messages
- * pruning leaves alone (fast-jev-compaction's `preserveRecentMessages`).
- */
-const PRUNE_TAIL_REUSED = 6;
-
-/**
- * The decision a session is running on, from the model id the API reports
- * answered: a dated id (`claude-opus-5-5-20260901`) is its undated model.
- * Null for an id off the ladder or not a string.
- */
-/**
  * Whether a model the engine names is what `running` already runs: the
  * same model, or a tier's own alias (`opus`) for a decision on that tier,
  * whose version the alias does not say and so cannot contradict.
@@ -388,12 +258,16 @@ async function* withEnd<T>(source: AsyncIterable<T>): AsyncGenerator<T | typeof 
   yield STEP_END;
 }
 
+/**
+ * The decision a session is running on, from the model id the API reports
+ * answered: a dated id (`claude-opus-5-5-20260901`) is its undated model.
+ * Null for an id off the ladder or not a string.
+ */
 function warmDecision(model: unknown, effort: unknown): Decision | null {
   if (typeof model !== "string" || model === "") return null;
   const warm = sessionDecision(model.replace(/-\d{8}$/, ""));
   if (warm === null) return null;
-  // The effort the step actually ran at, so a Sonnet effort hold does not
-  // bind to a placeholder; a numeric or absent effort leaves the default.
+  // The effort the step actually ran at; a numeric or absent one leaves the default.
   const name = typeof effort === "string" ? effort.trim().toLowerCase() : "";
   const ran = (EFFORTS as readonly string[]).includes(name) ? (name as Effort) : null;
   return ran === null ? warm : { ...warm, effort: ran };
@@ -413,179 +287,29 @@ const MID_TURN: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Everything the router reads from the environment, read once. None of it
- * changes within a session, and reading them all on every turn was an await
- * each ahead of the Jev call. `sticky`, `ceiling`, `offered` and
- * `excluded` start here and are then owned by `/jev sticky`, `/jev ceiling`
- * and `/jev tiers`.
+ * Everything the plugin reads from the environment, read once: it does not
+ * change within a session. `off`, `ceiling`, `priceCheck` and `display` start
+ * here and are then owned by their `/jev` commands.
  */
 type Settings = {
-  provider: ProviderResult;
-  /** Every provider to try, in order; empty when none could be set up (`provider` then says why). */
-  providers: readonly ProviderOk[];
-  timeoutMs: number;
-  /** Several providers are asked at once (off: one after another, sharing the budget). */
-  parallel: boolean;
-  /** How long a later provider's answer waits for an earlier one still asking. */
-  preferMs: number;
-  /** How long each later provider waits for the ones before it before it is asked too; 0 asks all at once. */
-  staggerMs: number;
-  /** A record of each routed turn is kept in the store, for `/jev stats` and verdicts. */
-  ledger: boolean;
-  /** Wording names assigned that neither the plugin nor the catalog has. */
-  unknownWordings: readonly string[];
+  /** Where to ask; or why not, which every turn then says. */
+  router: Router;
+  plan: Plan;
+  /** Tiers turned off, and what is left of the plan's to choose from. */
+  off: readonly Tier[];
   offered: readonly Tier[];
-  excluded: readonly Tier[];
-  sticky: number | null;
-  /** Bars for particular decision models (env, then the catalog's), in place of `sticky` for the one that answered. */
-  bars: Bars;
   ceiling: Ceiling;
   ttl: Ttl;
-  /** `JEV_ROUTER_CACHE_TIMER`: the live countdown of the prompt cache. */
+  /** The live countdown of the prompt cache. */
   cacheTimer: boolean;
-  /** `JEV_ROUTER_DISPLAY`: how route lines and summaries are shown (`auto`, `render`, `log`, `inline`). */
+  /** How route lines and summaries are shown (`auto`, `render`, `log`, `inline`). */
   display: DisplayMode;
+  /** A tier named in the prompt is used. */
   allowOverride: boolean;
-  notifyContinue: boolean;
-  upgradeMax: number | null;
-  /** The downgrade and upgrade price checks; `/jev price` owns it after the environment. */
+  /** The downgrade and upgrade price checks, and the most an upgrade may cost over staying. */
   priceCheck: boolean;
-  /** Compaction by Jev: on, how long it may take, how much it must remove. */
-  compactOn: boolean;
-  compactTimeoutMs: number;
-  compactMinReduction: number;
-  /** `JEV_ROUTER_PLAN`: pro, max, api, or whatever was set; null when unset. */
-  plan: string | null;
-  /** The tiers the plan leaves out; already part of `excluded` at the start of the session. */
-  planExcluded: readonly Tier[];
-  /** What the plan means for them: an offer's word while it holds, the catalog's, else the built-in note. */
-  planNote: string | null;
-  /** The catalog's entry for the plan, as the session started with it; null without one. */
-  planCatalog: CatalogPlan | null;
-  /** When an offer starts or ends and the plan's tiers change (epoch ms); null when none will. */
-  planChangeAt: number | null;
-  /** The catalog: what has come in so far, and whether it is still on its way. */
-  catalog: { result: LoadResult | null; loading: boolean };
-  /** The model list: what it found, what the ladder took from it, and why it was not asked. */
-  models: { result: ModelsResult | null; adoption: Adoption | null; state: "loading" | "no-key" | "off" | "ready" };
+  upgradeMax: number | null;
 };
-
-/**
- * How long a session start waits for the catalog. A saved copy in date answers
- * at once; a fetch that takes longer carries on in the background, is saved
- * for the next session, and applies when it lands. Never a turn waiting on it.
- */
-export const CATALOG_WAIT_MS = 800;
-
-/**
- * Starts the model list load and waits for it at most `CATALOG_WAIT_MS`. A
- * list that comes in later is saved for the next session and changes nothing
- * in this one: a model switched under a running session costs its cache.
- */
-async function startModels(
-  $: Engine,
-  state: Settings["models"],
-  raw: { off: string | undefined; key: string | undefined },
-): Promise<ModelInfo[] | null> {
-  if (!catalogOnOf(raw.off)) {
-    state.state = "off";
-    return null;
-  }
-  // A key with a space or line break in it cannot go in a header.
-  const key = (raw.key ?? "").trim();
-  if (key === "" || !/^[\x21-\x7e]+$/.test(key)) {
-    state.state = "no-key";
-    return null;
-  }
-  state.state = "loading";
-  const loading = loadModels({
-    fetch: (u, init) => $.http.fetch(u, init),
-    sleep: (ms, options) => $.clock.sleep(ms, options),
-    // Called, never passed: the engine rejects a module that uses a noun of `$` as a value.
-    store: { get: (key) => $.store.get(key), set: (key, value) => $.store.set(key, value) },
-    apiKey: key,
-  }).catch((): ModelsResult => ({ models: null, source: "none", notes: ["models: failed to load"] }));
-  const timer = new AbortController();
-  const waited = await Promise.race([
-    loading,
-    Promise.resolve($.clock.sleep(CATALOG_WAIT_MS, { signal: timer.signal })).then(
-      () => null,
-      () => new Promise<never>(() => {}),
-    ),
-  ]);
-  timer.abort();
-  if (waited === null) return null;
-  state.result = waited;
-  state.state = "ready";
-  return waited.models;
-}
-
-/**
- * Puts the catalog and the model list into effect, in an order that lets each
- * use the other: catalog defaults first (also without an API key), then
- * prices by id so the list can tell which newer models are priced; then the
- * ladder's models, windows and efforts from the list;
- * then the catalog again, so the ladder's prices follow the models it now has.
- */
-function applySync(catalog: Catalog | null, models: ModelInfo[] | null, state: Settings["models"]): void {
-  const defaults = withoutOlderModels(catalog?.defaults ?? {});
-  setLadderModels(defaults);
-  setSyncedWindows(null);
-  setEffortSupport(null);
-  setOverlay(catalog === null ? null : overlayOf(catalog));
-  if (models !== null) {
-    const adoption = adoptModels(models, { ...MODEL_OF }, (id) => priceOfModel(id) !== null);
-    state.adoption = adoption;
-    setLadderModels({ ...defaults, ...adoption.models });
-    setSyncedWindows(adoption.windows);
-    setEffortSupport(adoption.efforts);
-    if (catalog !== null) setOverlay(overlayOf(catalog));
-  }
-}
-
-/**
- * Starts the catalog load and waits for it at most `CATALOG_WAIT_MS`. Top
- * level, like `seedSettings`, because it takes `$`. Applies the catalog to
- * the pricing functions as soon as it is in, whenever that is.
- */
-async function startCatalog(
-  $: Engine,
-  state: Settings["catalog"],
-  raw: { off: string | undefined; url: string | undefined; allowCustom: string | undefined; ttl: string | undefined },
-): Promise<Catalog | null> {
-  if (!catalogOnOf(raw.off)) return null;
-  const url = catalogUrlOf(raw.url, raw.allowCustom);
-  if (!url.ok) {
-    state.result = { catalog: null, source: "none", notes: [url.reason] };
-    return null;
-  }
-  state.loading = true;
-  const loading = loadCatalog({
-    fetch: (u, init) => $.http.fetch(u, init),
-    sleep: (ms, options) => $.clock.sleep(ms, options),
-    // Called, never passed: the engine rejects a module that uses a noun of `$` as a value.
-    store: { get: (key) => $.store.get(key), set: (key, value) => $.store.set(key, value) },
-    url: url.url,
-    ttlMs: catalogTtlOf(raw.ttl),
-  })
-    .catch((): LoadResult => ({ catalog: null, source: "none", notes: ["catalog: failed to load"] }))
-    .then((result) => {
-      state.result = result;
-      state.loading = false;
-      if (result.catalog !== null) setOverlay(overlayOf(result.catalog));
-      return result;
-    });
-  const timer = new AbortController();
-  const waited = await Promise.race([
-    loading,
-    Promise.resolve($.clock.sleep(CATALOG_WAIT_MS, { signal: timer.signal })).then(
-      () => null,
-      () => new Promise<never>(() => {}),
-    ),
-  ]);
-  timer.abort();
-  return waited?.catalog ?? null;
-}
 
 /**
  * Reads the settings from the environment on first use. A top-level
@@ -594,172 +318,47 @@ async function startCatalog(
  * closure taking `$` inside `register` fails the whole module (measured
  * 2026-09-23: it loaded nothing and every turn went unrouted).
  */
-async function seedSettings(
-  $: Engine,
-  current: Settings | null,
-): Promise<Settings> {
+async function seedSettings($: Engine, current: Settings | null): Promise<Settings> {
   if (current !== null) return current;
-  // Normalized together: JEV_ROUTER_EXCLUDE naming every tier falls back to
-  // the full ladder in `offered`, and `excluded` must agree with that or
-  // `/jev` can end up saying a tier is both offered and excluded.
-  const catalogState: Settings["catalog"] = { result: null, loading: false };
-  const modelsState: Settings["models"] = { result: null, adoption: null, state: "off" };
-  // Both start at once and share the wait.
-  const [catalog, models] = await Promise.all([
-    startCatalog($, catalogState, {
-      off: await $.env.get("JEV_ROUTER_CATALOG"),
-      url: await $.env.get("JEV_ROUTER_CATALOG_URL"),
-      allowCustom: await $.env.get("JEV_ROUTER_ALLOW_CUSTOM_CATALOG"),
-      ttl: await $.env.get("JEV_ROUTER_CATALOG_TTL_HOURS"),
-    }),
-    startModels($, modelsState, {
-      off: await $.env.get("JEV_ROUTER_MODEL_SYNC"),
-      key: await $.env.get("ANTHROPIC_API_KEY"),
-    }),
-  ]);
-  applySync(catalog, models, modelsState);
   const plan = planOf(await $.env.get("JEV_ROUTER_PLAN"));
-  const planCatalog = plan === null ? null : (catalog?.plans[plan] ?? null);
-  const now = Date.now();
-  const planExcluded = planExclusions(plan, planCatalog?.excludeLines, planCatalog?.offers, now);
-  const tiers = tierFilter(
-    new Set([...excludedTiers(await $.env.get("JEV_ROUTER_EXCLUDE")), ...planExcluded]),
-  );
-  const routes = providersOf({
-    TYPESAFE_API_KEY: await $.env.get("TYPESAFE_API_KEY"),
-    AI_GATEWAY_API_KEY: await $.env.get("AI_GATEWAY_API_KEY"),
-    JEV_ROUTER_PROVIDER: await $.env.get("JEV_ROUTER_PROVIDER"),
-    TYPESAFE_BASE_URL: await $.env.get("TYPESAFE_BASE_URL"),
-    JEV_ROUTER_ALLOW_CUSTOM_BASE: await $.env.get("JEV_ROUTER_ALLOW_CUSTOM_BASE"),
-    JEV_ROUTER_JEV_MODEL: await $.env.get("JEV_ROUTER_JEV_MODEL"),
-    JEV_ROUTER_API: await $.env.get("JEV_ROUTER_API"),
-    OPENROUTER_API_KEY: await $.env.get("OPENROUTER_API_KEY"),
-    COMMANDCODE_API_KEY: await $.env.get("COMMANDCODE_API_KEY"),
-    OPENCODE_API_KEY: await $.env.get("OPENCODE_API_KEY"),
-    ROUTER_BASE_URL: await $.env.get("ROUTER_BASE_URL"),
-    ROUTER_API_KEY: await $.env.get("ROUTER_API_KEY"),
-    ROUTER_MODEL: await $.env.get("ROUTER_MODEL"),
-    VLLM_SR_API_KEY: await $.env.get("VLLM_SR_API_KEY"),
-    VLLM_SR_MODEL: await $.env.get("VLLM_SR_MODEL"),
-    OPENCODEGO_MODEL: await $.env.get("OPENCODEGO_MODEL"),
-  });
-  // Each route's model with its own wording of the tier question, when it has
-  // one: the catalog's assignments, then yours, which win for the same key.
-  const available = { ...BUILTIN_WORDINGS, ...(catalog?.wordings ?? {}) };
-  const assigned = { ...(catalog?.deciderWordings ?? {}), ...assignmentsOf(await $.env.get("JEV_ROUTER_WORDING")) };
-  const worded: ProviderOk[] = routes.ok
-    ? routes.providers.map((p) => {
-        const found = wordingFor(assigned, available, p.name, p.model);
-        return found ? { ...p, wording: found.wording, wordingName: found.name } : p;
-      })
-    : [];
+  const off = [...excludedTiers(await $.env.get("JEV_ROUTER_EXCLUDE"))];
   return {
-    provider: routes.ok ? worded[0]! : routes,
-    providers: worded,
-    unknownWordings: unknownNames(assigned, available),
-    timeoutMs: timeoutOf(await $.env.get("JEV_ROUTER_TIMEOUT_MS")),
-    parallel: !flagOff(await $.env.get("JEV_ROUTER_PARALLEL")),
-    preferMs: preferOf(await $.env.get("JEV_ROUTER_PREFER_MS")),
-    staggerMs: staggerOf(await $.env.get("JEV_ROUTER_STAGGER_MS")),
-    ledger: ledgerOn(await $.env.get("JEV_ROUTER_LEDGER")),
-    offered: tiers.offered,
-    excluded: tiers.excluded,
-    sticky: stickyOf(await $.env.get("JEV_ROUTER_STICKY"))
-      ? thresholdOf(await $.env.get("JEV_ROUTER_STICKY_CONFIDENCE"))
-      : null,
-    // Per model: the environment's, then the catalog's. A bar you set for every decider yourself
-    // keeps the catalog's recommendations out; one you name for a model is always yours.
-    bars: {
-      ...(confidenceShareOf(await $.env.get("JEV_ROUTER_STICKY_CONFIDENCE")) === null ? (catalog?.bars ?? {}) : {}),
-      ...barsOf(await $.env.get("JEV_ROUTER_DECIDER_BARS")),
-    },
+    router: routerOf(await $.env.get("ROUTER_BASE_URL"), await $.env.get("ROUTER_API_KEY")),
+    plan,
+    off,
+    offered: offeredTiers(off, plan),
     ceiling: ceilingOf(await $.env.get("JEV_ROUTER_CEILING")),
     ttl: ttlOf(await $.env.get("JEV_ROUTER_CACHE_TTL")),
     cacheTimer: cacheTimerOn(await $.env.get("JEV_ROUTER_CACHE_TIMER")),
     display: displayModeOf(await $.env.get("JEV_ROUTER_DISPLAY")),
-    allowOverride: overrideAllowedOf(
-      await $.env.get("JEV_ROUTER_ALLOW_OVERRIDE"),
-    ),
-    notifyContinue: notifyContinueOf(
-      await $.env.get("JEV_ROUTER_NOTIFY_CONTINUE"),
-    ),
-    upgradeMax: upgradeMaxOf(await $.env.get("JEV_ROUTER_UPGRADE_MAX")),
+    allowOverride: overrideAllowedOf(await $.env.get("JEV_ROUTER_ALLOW_OVERRIDE")),
     priceCheck: priceCheckOf(await $.env.get("JEV_ROUTER_PRICE_CHECK")),
-    compactOn: compactOnOf(await $.env.get("JEV_ROUTER_COMPACT")),
-    compactTimeoutMs: compactTimeoutOf(
-      await $.env.get("JEV_ROUTER_COMPACT_TIMEOUT_MS"),
-    ),
-    compactMinReduction: minReductionOf(
-      await $.env.get("JEV_ROUTER_COMPACT_MIN_REDUCTION"),
-    ),
-    plan,
-    planExcluded,
-    planNote: planNoteOf(plan, planCatalog, now),
-    planCatalog,
-    planChangeAt: plan === null ? null : nextOfferChange(planCatalog?.offers ?? PLAN_OFFERS[plan], now),
-    catalog: catalogState,
-    models: modelsState,
+    upgradeMax: upgradeMaxOf(await $.env.get("JEV_ROUTER_UPGRADE_MAX")),
   };
 }
 
-function planNoteOf(plan: string | null, planCatalog: CatalogPlan | null, now: number): string | null {
-  if (plan === null) return null;
-  return planOfferNote(plan, planCatalog?.offers, now) ?? planCatalog?.note ?? PLAN_NOTES[plan] ?? null;
+/**
+ * Asks the router about one piece of text. Top-level, for the same reason as
+ * above; the engine's members are called, never passed on. What a finished
+ * task's notification quotes (the agent's whole result, files it read) never
+ * leaves: it is cut out of the text first.
+ */
+function ask($: Engine, settings: Settings, text: string, more: Pick<AskArgs, "running" | "client" | "signal">): Promise<Asked> {
+  return askRouter({
+    fetch: (url, init) => $.http.fetch(url, init),
+    sleep: (ms, options) => $.clock.sleep(ms, options),
+    router: settings.router,
+    offered: settings.offered,
+    text: hasNotification(text) ? notificationStateOf(text) : text,
+    ...more,
+  });
 }
 
-/**
- * Follows an offer that started or ended since the session began: the plan's
- * tiers, its note, and what is offered. Only the tiers the plan itself moves
- * change; the rest of what `/jev tiers` set stays. A Pro session still open
- * when the Fable offer ends stops routing to Fable on its next turn instead
- * of running on credits, even if `/jev tiers on fable` was said during it:
- * after the offer, that is a choice to pay for, made again.
- */
-function refreshPlan(settings: Settings, now: number): void {
-  if (settings.planChangeAt === null || now < settings.planChangeAt) return;
-  const { plan, planCatalog } = settings;
-  const before = settings.planExcluded;
-  const after = planExclusions(plan, planCatalog?.excludeLines, planCatalog?.offers, now);
-  settings.planExcluded = after;
-  settings.planNote = planNoteOf(plan, planCatalog, now);
-  settings.planChangeAt = plan === null ? null : nextOfferChange(planCatalog?.offers ?? PLAN_OFFERS[plan], now);
-  const excluded = new Set(settings.excluded);
-  for (const t of before) excluded.delete(t);
-  for (const t of after) excluded.add(t);
-  const tiers = tierFilter(excluded);
-  settings.excluded = tiers.excluded;
-  settings.offered = tiers.offered;
-}
-
-/**
- * Asks Jev about one piece of text. Top-level, for the same reason as above.
- * `signal`, when given, is aborted by the caller if the turn is ceded to a
- * newer copy before this resolves — a saving only where the fetch honours
- * it (see askJev's own note); harmless to pass otherwise.
- */
-async function classify(
-  $: Engine,
-  text: string,
-  offered: readonly Tier[],
-  settings: Settings,
-  signal?: AbortSignal,
-  source: StateSource = "prompt",
-) {
-  const common = {
-    fetch: (url: string, init?: HttpInitLike) => $.http.fetch(url, init),
-    sleep: (ms: number, options?: { signal?: AbortSignal }) => $.clock.sleep(ms, options),
-    state: text,
-    offered,
-    source,
-    timeoutMs: settings.timeoutMs,
-    signal,
-  };
-  // One provider asks as before; several are asked at once (the first named
-  // preferred), or one after another sharing the budget with JEV_ROUTER_PARALLEL=0.
-  if (settings.providers.length <= 1) return askJev({ ...common, provider: settings.provider });
-  return settings.parallel
-    ? askJevRace({ ...common, providers: settings.providers, preferMs: settings.preferMs, staggerMs: settings.staggerMs })
-    : askJevChain({ ...common, providers: settings.providers });
+/** Whether a spawn names a model the plan does not cover: a full id, or a tier's own alias. */
+function outsidePlan(model: unknown, plan: Plan): boolean {
+  if (typeof model !== "string") return false;
+  const tier = TIER_ALIAS.exec(model)?.[1]?.toLowerCase() ?? tierOfModel(model);
+  return PLAN_EXCLUDES[plan].some((t) => t === tier);
 }
 
 /**
@@ -794,6 +393,22 @@ async function snapshotKeyOf($: {
   }
 }
 
+/** What the store has on this session, read by the first hook that runs in it. */
+type Opened = { key: string | null; stored: State | null; owner: number | null };
+
+/** This session's key and, when `restore`, its snapshot and the copy that holds it. */
+async function openSession(
+  $: {
+    session: { id: () => Promise<string> };
+    store: { get: (key: string) => Promise<unknown> };
+  },
+  restore: boolean,
+): Promise<Opened> {
+  const key = await snapshotKeyOf($);
+  if (key === null || !restore) return { key, stored: null, owner: null };
+  return { key, stored: await loadSnapshot($, key), owner: await ownerOf($, key) };
+}
+
 /** The snapshot saved under `key`, or null. Never throws. */
 async function loadSnapshot(
   $: { store: { get: (key: string) => Promise<unknown> } },
@@ -806,10 +421,13 @@ async function loadSnapshot(
   }
 }
 
+/** A session's state on its way to the store; `first` when it is the session's first save. */
+type Draft = { key: string; state: State; first: boolean };
+
 /**
- * Saves `state` under `key`. A session's first save drops the oldest
- * snapshots past `SNAPSHOTS_KEPT`. Never throws: losing a snapshot costs
- * what a reload cost before, and must not cost the turn.
+ * Saves a draft; null when there is nothing to save. A session's first save
+ * drops the oldest snapshots past `SNAPSHOTS_KEPT`. Never throws: losing a
+ * snapshot costs what a reload cost before, and must not cost the turn.
  */
 async function saveSnapshot(
   $: {
@@ -820,13 +438,16 @@ async function saveSnapshot(
       delete: (key: string) => Promise<void>;
     };
   },
-  key: string,
-  state: State,
-  first: boolean,
+  draft: Draft | null,
 ): Promise<void> {
+  if (draft === null) return;
+  const { key, state, first } = draft;
   try {
     if (first) {
       const keys = await $.store.keys();
+      // What version 1 kept and nothing reads any more: its own history of
+      // turns (the router keeps one), the price catalog and the model list.
+      for (const old of keys.filter((k) => /^(?:ledger|catalog|models):/.test(k))) await $.store.delete(old);
       // Only read when there is something to prune: one get per session.
       const sessions = keys.filter((k) => k.startsWith(SNAPSHOT_PREFIX) && k !== key);
       const savedAt = new Map<string, number>();
@@ -882,7 +503,7 @@ async function saveSnapshot(
 /**
  * Whether this copy of the module owns the session. When the plugin's files
  * change, the engine loads a fresh copy without retiring the old one, and
- * both then handle every turn: two Jev calls, two route lines, a summary
+ * both then handle every turn: two router calls, two route lines, a summary
  * from each (seen 2026-09-23, from 14:54 on in one session). The newest copy
  * wins: each is stamped with its load time, the highest stamp is kept in the
  * store under `owner:<session>`, and a copy that finds a newer stamp there
@@ -1026,7 +647,6 @@ async function releaseSession(
   }
 }
 
-/** Where the session draws first (`terminal`, `desktop`, ...), or null in a plain -p run. */
 /**
  * Redraws this plugin's drawings once a second while `warm` holds; the tick
  * that finds it gone draws once more (`cache cold`), stops and says so. A
@@ -1096,6 +716,7 @@ function scheduleRenderFallback(
   };
 }
 
+/** Where the session draws first (`terminal`, `desktop`, ...), or null in a plain -p run. */
 async function surfaceOf($: {
   session: { surfaces: () => Promise<readonly string[]> };
 }): Promise<string | null> {
@@ -1153,12 +774,12 @@ async function agentTagOf(
 }
 
 /**
- * Registers the router: one Jev call per turn, applied to every model request
+ * Registers the plugin: one router call per turn, applied to every model request
  * that turn makes, and announced as it happens.
  *
  * The decision is made once in `turn.start`, where the person's text is, and
  * read back in `turn.step`, which fires again after each tool result. Asking
- * per step would pay Jev's latency several times over and could land two
+ * per step would pay the round trip several times over and could land two
  * steps of one turn on different models.
  *
  * Every turn's outcome is kept, routed or not, because "did this do anything"
@@ -1269,19 +890,6 @@ export function register(on: On) {
    * this. A `/clear` does: it is a new conversation.
    */
   let answered = false;
-  /** The last compaction Jev was asked about, for /jev. */
-  let lastCompaction: Compaction | null = null;
-  /**
-   * The last transcript Jev pruned and what it kept: the engine compacts
-   * ahead of time (`precompute`) and then for real over the same messages,
-   * and each dispatch would otherwise be another scoring.
-   */
-  let prunedCache: {
-    handles: readonly string[];
-    messages: readonly unknown[];
-    reduction: number;
-    compaction: Compaction;
-  } | null = null;
   /** Turns a newer copy claimed: this one passes them through untouched. */
   const ceded = new Set<string>();
   /** Agents whose reply's summary has been written: their wake-up joins no other. */
@@ -1297,47 +905,6 @@ export function register(on: On) {
    */
   const pending = new Set<string>();
   const attempts: Attempt[] = [];
-  /**
-   * The ledger record of each attempt that has one: its day's key and what was
-   * written, so a step's usage updates it. In memory only: after a reload a
-   * turn still running keeps the record its decision wrote.
-   */
-  const ledgerOf = new WeakMap<Attempt, { key: string; entry: LedgerEntry }>();
-  /** The session the ledger files this copy's turns under, and labels in. */
-  const ledgerSession = (): string | undefined =>
-    snapshotKey?.startsWith(SNAPSHOT_PREFIX) ? snapshotKey.slice(SNAPSHOT_PREFIX.length) : undefined;
-  /** The record a decided turn writes, or null when the ledger is off or this copy is not the one acting. */
-  const ledgerNew = (attempt: Attempt, id: string, tries?: readonly Try[]): { key: string; entry: LedgerEntry } | null => {
-    if (!settings?.ledger || inert) return null;
-    const at = Date.now();
-    const session = ledgerSession();
-    const record = { key: ledgerKey(at, session), entry: entryOf(attempt, id, at, session, tries) };
-    ledgerOf.set(attempt, record);
-    return record;
-  };
-  /** Ledger writes the store refused this session, and the last reason, for `/jev stats`. */
-  const ledgerFailed = { count: 0, reason: "" };
-  let ledgerPrunedAt = 0;
-  /** Whether this write prunes too: once an hour. */
-  const ledgerPruneDue = (): boolean => {
-    const now = Date.now();
-    if (now - ledgerPrunedAt < 3_600_000) return false;
-    ledgerPrunedAt = now;
-    return true;
-  };
-  /** Counts a write the store refused. */
-  const ledgerNote = (reason: string | null): void => {
-    if (reason === null) return;
-    ledgerFailed.count++;
-    ledgerFailed.reason = reason;
-  };
-  /** The attempt's record with its usage so far, or null when it has none. */
-  const ledgerUsed = (attempt: Attempt): { key: string; entry: LedgerEntry } | null => {
-    const known = ledgerOf.get(attempt);
-    if (known === undefined || !settings?.ledger || inert) return null;
-    known.entry = withUsage(known.entry, attempt.usage, attempt.cost);
-    return known;
-  };
   /**
    * turnId → its attempt, so each step's `stop` chunk can add what the API
    * reported to the right turn. The same objects as in `attempts`.
@@ -1410,7 +977,7 @@ export function register(on: On) {
   const spawned = new Map<string, Attempt>();
   /** Agents the router left alone (forks, a named model), for one history row each. */
   const unrouted = new Map<string, Attempt>();
-  /** Agents whose first step has run, so later steps get Jev's effort. */
+  /** Agents whose first step has run, so later steps get the router's effort. */
   const stepped = new Set<string>();
 
   const trim = (map: Map<string, unknown>) => {
@@ -1463,7 +1030,7 @@ export function register(on: On) {
    * Forget what the main loop was running on and the turns in flight. After
    * `/jev off` the session model answers, and after `/clear` or a resume
    * into another session the cache the hold was protecting is not this
-   * conversation's, so the next routed turn starts from Jev's word. (A
+   * conversation's, so the next routed turn starts from the router's word. (A
    * compaction forgets only what was warm; see session.compact.)
    */
   const clearRouting = () => {
@@ -1491,10 +1058,13 @@ export function register(on: On) {
 
   /** When this copy last saved, for a replacing copy to tell its snapshot from a newer one. */
   let lastSavedAt = 0;
-  /** The state to save, noting when. */
-  const stateToSave = (): State => {
+  /** What a save takes, or null for a copy that is not the one acting; notes when. */
+  const draft = (): Draft | null => {
+    if (!snapshotKey || settings === null || inert) return null;
     lastSavedAt = Date.now();
-    return stateNow();
+    const first = !savedOnce;
+    savedOnce = true;
+    return { key: snapshotKey, state: stateNow(), first };
   };
 
   /** The settings a `/jev` command set this session, which outrank the environment. */
@@ -1519,14 +1089,11 @@ export function register(on: On) {
     enabled,
     announce,
     answered,
-    sticky: settings?.sticky ?? null,
     ceiling: settings?.ceiling ?? ceilingAt(DEFAULT_CEILING),
-    excludedTiers: [...(settings?.excluded ?? [])],
-    compactOn: settings?.compactOn ?? true,
+    off: [...(settings?.off ?? [])],
     priceCheck: settings?.priceCheck ?? true,
     overridden: [...overridden],
     summarisedAgents: [...summarisedAgents],
-    compaction: lastCompaction,
     unconfirmed,
     cacheExpired,
     cacheMarks: [...cacheMarks],
@@ -1570,11 +1137,10 @@ export function register(on: On) {
     enabled = s.enabled;
     announce = s.announce;
     answered = s.answered;
-    lastCompaction = s.compaction;
     unconfirmed = s.unconfirmed;
     // Only a fresher mark than this copy already has: a snapshot saved before
     // the last response would turn the clock back.
-    if ((currentMark(s.cacheMarks ?? [])?.at ?? 0) > (currentMark(cacheMarks)?.at ?? 0)) cacheMarks = s.cacheMarks ?? [];
+    if ((currentMark(s.cacheMarks)?.at ?? 0) > (currentMark(cacheMarks)?.at ?? 0)) cacheMarks = s.cacheMarks;
     // A resume event this copy saw speaks for the session now; a snapshot
     // saved before it does not.
     if (!resumeSpoke) cacheExpired = s.cacheExpired;
@@ -1590,35 +1156,32 @@ export function register(on: On) {
     }
     summarisedAgents.clear();
     for (const id of s.summarisedAgents) summarisedAgents.add(id);
-    if (s.decorations !== undefined) decorations.restore(s.decorations);
+    decorations.restore(s.decorations);
     // Only what a command set outranks the environment; the rest stays as
     // the environment seeded it, so a changed JEV_ROUTER_* holds on reload.
-    // A snapshot from before `overridden` existed restores them all.
-    const restore = new Set<Overridable>(s.overridden ?? OVERRIDABLE);
     overridden.clear();
-    for (const k of restore) overridden.add(k);
+    for (const k of s.overridden) overridden.add(k);
     if (settings !== null) {
-      if (restore.has("sticky")) settings.sticky = s.sticky;
-      if (restore.has("ceiling")) settings.ceiling = s.ceiling;
-      // undefined means the snapshot predates this field: leave the
-      // environment's own JEV_ROUTER_EXCLUDE seeding in place rather than
-      // overwrite it with "nothing excluded" (see State.excludedTiers).
-      if (restore.has("excludedTiers") && s.excludedTiers !== undefined) {
-        const tiers = tierFilter(s.excludedTiers as Tier[]);
-        settings.excluded = tiers.excluded;
-        settings.offered = tiers.offered;
-      }
-      if (restore.has("compactOn")) settings.compactOn = s.compactOn;
-      if (restore.has("priceCheck")) settings.priceCheck = s.priceCheck;
-      if (restore.has("display") && s.display !== undefined) settings.display = s.display;
+      if (overridden.has("ceiling")) settings.ceiling = s.ceiling;
+      if (overridden.has("off")) setOff(settings, s.off);
+      if (overridden.has("priceCheck")) settings.priceCheck = s.priceCheck;
+      if (overridden.has("display")) settings.display = s.display;
     }
   };
 
-  /** Whether this save is the session's first, which prunes old sessions. */
-  const firstSave = () => {
-    const first = !savedOnce;
-    savedOnce = true;
-    return first;
+  /** Turns tiers off, and works out what is left to choose from. */
+  const setOff = (s: Settings, off: readonly Tier[]) => {
+    s.off = off;
+    s.offered = offeredTiers(off, s.plan);
+  };
+
+  /** Takes up the session a hook found, restoring what was saved of it. */
+  const opened = ({ key, stored, owner }: Opened) => {
+    // Another hook of this copy found it first.
+    if (snapshotKey !== undefined) return;
+    snapshotKey = key;
+    if (key !== null && restoreOnKey) applyState(restoredFrom(key, stored, owner));
+    restoreOnKey = true;
   };
 
   const record = (attempt: Attempt) => {
@@ -1635,25 +1198,15 @@ export function register(on: On) {
   on("session.start", async ($, e, next) => {
     await $.command.register({
       name: "jev",
-      description: "Jev routing: status, stats, right/wrong, on/off, display, sticky, price, ceiling, compact, quiet/loud.",
+      description: "Model routing: status, on/off, tiers, ceiling, price, display, quiet/loud.",
     });
     surface = await surfaceOf($);
     settings = await seedSettings($, settings);
-    if (snapshotKey === undefined) {
-      snapshotKey = await snapshotKeyOf($);
-      if (snapshotKey !== null && restoreOnKey)
-        applyState(restoredFrom(snapshotKey, await loadSnapshot($, snapshotKey), await ownerOf($, snapshotKey)));
-      restoreOnKey = true;
-    }
+    if (snapshotKey === undefined) opened(await openSession($, restoreOnKey));
     // A reloaded copy gets its own session.start, so it claims the session
     // the moment it loads; an older copy then stands aside from the next
-    // turn on, instead of both asking Jev on the first one.
+    // turn on, instead of both asking the router on the first one.
     if (snapshotKey) inert = !(await ownsSession($, snapshotKey, birth, true, nonce));
-    // Days past the ledger's keep, and the oldest past its cap, go now.
-    if (settings.ledger && !inert) {
-      ledgerPrunedAt = Date.now();
-      await pruneLedger(ledgerStore($), ledgerPrunedAt).catch(() => 0);
-    }
     sessionModel = await sessionModelOf($);
     return next(e);
   });
@@ -1668,8 +1221,7 @@ export function register(on: On) {
     // once the claim is gone, a later copy restores from the store alone.
     // Only the copy that still holds the session: one a reload replaced
     // may not have learnt it yet, and would write its stale state over.
-    if (snapshotKey && settings && !inert && !superseded() && (await ownsSession($, snapshotKey, birth, false, nonce)))
-      await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+    if (snapshotKey && !superseded() && (await ownsSession($, snapshotKey, birth, false, nonce))) await saveSnapshot($, draft());
     if (snapshotKey && !inert) await releaseSession($, snapshotKey, birth, nonce);
     return next(e);
   });
@@ -1684,8 +1236,7 @@ export function register(on: On) {
       // next lookup claims afresh.
       // Only the copy that still holds the session: one a reload replaced
       // may not have learnt it yet, and would write its stale state over.
-      if (snapshotKey && settings && !inert && !superseded() && (await ownsSession($, snapshotKey, birth, false, nonce)))
-        await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+      if (snapshotKey && !superseded() && (await ownsSession($, snapshotKey, birth, false, nonce))) await saveSnapshot($, draft());
       if (snapshotKey && !inert) await releaseSession($, snapshotKey, birth, nonce);
       // A new conversation, and a new transcript id: its state is saved
       // under that, so a later resume of the old session restores the old
@@ -1708,14 +1259,10 @@ export function register(on: On) {
       spent = 0;
       answered = false;
       savedOnce = false;
-      // Compaction cache: the next turn starts fresh, so any previous prune
-      // score is invalid.
-      prunedCache = null;
       // A new conversation has no cache to have expired.
       cacheExpired = false;
-      // Nor a compaction, or finished agents of its own. An agent still
-      // running from before the clear keeps its routing.
-      lastCompaction = null;
+      // Nor finished agents of its own. An agent still running from before
+      // the clear keeps its routing.
       summarisedAgents.clear();
       // An unreadable list keeps them all: it says nothing about which run.
       const rows = await $.agent.list().catch(() => null);
@@ -1739,8 +1286,7 @@ export function register(on: On) {
         // session later stands aside for good.
         // Only the copy that still holds the session: one a reload replaced
         // may not have learnt it yet, and would write its stale state over.
-        if (snapshotKey && settings && !inert && !superseded() && (await ownsSession($, snapshotKey, birth, false, nonce)))
-          await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+        if (snapshotKey && !superseded() && (await ownsSession($, snapshotKey, birth, false, nonce))) await saveSnapshot($, draft());
         if (snapshotKey && !inert) await releaseSession($, snapshotKey, birth, nonce);
         // Settings too: what a command set in the old session is not the
         // resumed one's. The environment seeds them again, and the resumed
@@ -1752,9 +1298,7 @@ export function register(on: On) {
         // The old session's expired cache is not this one's; the resume
         // event below says whether this one's has.
         cacheExpired = false;
-        // Its compaction, scoring and agents are the old session's too.
-        lastCompaction = null;
-        prunedCache = null;
+        // Its agents are the old session's too.
         spawned.clear();
         unrouted.clear();
         stepped.clear();
@@ -1829,150 +1373,28 @@ export function register(on: On) {
   });
 
   // The cache the hold was protecting does not survive a compaction, and the
-  // context is small again, so switches are cheap: start over from Jev. Only
-  // what the next turn is priced against is dropped: the engine compacts
-  // mid-turn too, and the turn in flight keeps its route, its line and its
-  // usage. A subagent compacting its own transcript is not the main loop's.
+  // context is small again, so switches are cheap. Only what the next turn is
+  // priced against is dropped: the engine compacts mid-turn too, and the turn
+  // in flight keeps its route, its line and its usage. What a go-ahead
+  // continues is the work, not the cache, so that stays: "yes" after a
+  // compaction still runs on the tier that proposed it. A subagent compacting
+  // its own transcript is not the main loop's, and a compaction made ahead of
+  // time has not happened yet.
   on("session.compact", async ($, e, next) => {
     settings = await seedSettings($, settings);
-    if (snapshotKey === undefined) {
-      snapshotKey = await snapshotKeyOf($);
-      if (snapshotKey !== null && restoreOnKey)
-        applyState(restoredFrom(snapshotKey, await loadSnapshot($, snapshotKey), await ownerOf($, snapshotKey)));
-      restoreOnKey = true;
-    }
-    // Jev prunes the transcript instead of the engine summarising it:
-    // every tool call is scored, stale ones go or are cut, and what stays
-    // is verbatim. One copy does it; anything short of a good result
-    // leaves the engine's summary to run.
-    let pruned: { messages: readonly typeof e.messages[number][] } | null = null;
-    let reduction = 0;
-    // Characters removed from the transcript, for what the next turn carries.
-    let removedChars = 0;
-    // A transcript with anything but messages in it is left to the engine.
-    const transcript =
-      Array.isArray(e.messages) &&
-      e.messages.every((m) => typeof m === "object" && m !== null && typeof m.text === "string" && Array.isArray(m.toolUses))
-        ? e.messages
-        : [];
-    // `/compact <what to keep>` is an instruction to the summariser; Jev's
-    // pruning has no way to follow it, so the summary runs.
-    const instructed = typeof e.instructions === "string" && e.instructions.trim() !== "";
-    // A transcript already scored, or one it is a prefix of: the engine
-    // compacts ahead of time and then for real a message or two later, and
-    // those messages are inside the zone pruning never touches anyway.
-    const handles = transcript.map((m) => m.handle ?? "");
-    // The cache is the main loop's: a subagent's transcript is another
-    // conversation, and must neither reuse nor replace its scoring.
-    const cached =
-      e.agentId === undefined &&
-      prunedCache !== null &&
-      handles.every((h) => h !== "") &&
-      handles.length >= prunedCache.handles.length &&
-      handles.length - prunedCache.handles.length <= PRUNE_TAIL_REUSED &&
-      prunedCache.handles.every((h, i) => h === handles[i])
-        ? prunedCache
-        : null;
-    const mine =
-      !inert &&
-      !superseded() &&
-      !(snapshotKey && !(await ownsSession($, snapshotKey, birth, false, nonce)));
-    if (enabled && settings.compactOn && !instructed && transcript.length > 0 && cached !== null && mine) {
-      const tail = transcript.slice(cached.handles.length);
-      pruned = {
-        messages: [...(cached.messages as unknown as typeof e.messages), ...tail],
-      };
-      // The scoring's reduction covers the part it scored; the appended
-      // tail is kept whole, so the share removed overall is smaller.
-      // Measured as the scoring measures (each output once), so the share
-      // and the size it is taken of agree: the engine's messages carry an
-      // output up to four times, and counting those made the removal up to
-      // four times too large.
-      const size = (ms: readonly (typeof e.messages)[number][]) =>
-        ms.reduce((n, m) => n + messageChars(m), 0);
-      const all = size(transcript);
-      reduction = all > 0 ? cached.reduction * (1 - size(tail) / all) : cached.reduction;
-      removedChars = Math.round(reduction * all);
-      // The tail can dilute it below the bar the scoring cleared: then the
-      // engine's summary runs, as it would have for a fresh scoring.
-      const short = shortOf(reduction, settings.compactMinReduction);
-      const compaction: Compaction = {
-        ...cached.compaction,
-        at: Date.now(),
-        kept: pruned.messages.length,
-        of: transcript.length,
-        reduction,
-        ms: 0,
-        ...(short !== undefined ? { fallback: short } : {}),
-      };
-      if (e.agentId === undefined) lastCompaction = compaction;
-      if (short !== undefined) {
-        pruned = null;
-        reduction = 0;
-        removedChars = 0;
-      }
-    } else if (
-      enabled &&
-      settings.compactOn &&
-      !instructed &&
-      transcript.length > 0 &&
-      mine
-    ) {
-      const result = await pruneTranscript({
-        messages: transcript,
-        provider: settings.providers.find((p) => p.name === "typesafe") ?? settings.provider,
-        fetch: (url, init) => $.http.fetch(url, init),
-        sleep: (ms, options) => $.clock.sleep(ms, options),
-        timeoutMs: settings.compactTimeoutMs,
-        minReduction: settings.compactMinReduction,
-      });
-      // The main conversation's, for /jev; a subagent's transcript is its own.
-      if (e.agentId === undefined) lastCompaction = result.compaction;
-      // The library's message shape is the engine's, less the engine's own
-      // `true | undefined` spelling of isError (rebuilt blocks carry false).
-      if (result.ok) {
-        pruned = { messages: result.messages as unknown as typeof e.messages };
-        if (e.agentId === undefined) prunedCache = {
-          handles,
-          messages: result.messages,
-          reduction: result.compaction.reduction,
-          compaction: result.compaction,
-        };
-        reduction = result.compaction.reduction;
-        // Of the size the scoring measured, not the engine's (see `size`).
-        removedChars = Math.round(reduction * transcript.reduce((n, m) => n + messageChars(m), 0));
-      }
-    }
+    if (snapshotKey === undefined) opened(await openSession($, restoreOnKey));
     // A copy that does not own the session leaves its state alone.
-    if (!mine) {
+    if (inert || superseded() || (snapshotKey && !(await ownsSession($, snapshotKey, birth, false, nonce)))) {
       inert = true;
       return next(e);
     }
     if (e.trigger !== "precompute" && e.agentId === undefined) {
-      if (pruned === null) {
-        // The engine's summary: a new prefix, nothing warm, a small context.
-        // What a go-ahead continues is the work, not the cache, so it stays:
-        // "yes" after a compaction still runs on the tier that proposed it.
-        running = null;
-        unconfirmed = null;
-        lastUsage = null;
-      } else if (lastUsage !== null) {
-        // Pruned: the opening of the transcript stays verbatim, so the
-        // cache is partly warm on the same model and the context is only
-        // as much smaller as was removed. The hold stands; what the next
-        // turn carries is scaled, so the window guard and the price checks
-        // still see a large context, not none.
-        // Only the transcript shrank; the system prompt and tools did not.
-        // Characters over four is the generous side of a token count, so
-        // the estimate errs large, which holds rather than switches.
-        lastUsage = {
-          context: Math.max(0, Math.round(lastUsage.context - removedChars / 4)),
-          output: lastUsage.output,
-        };
-      }
+      running = null;
+      unconfirmed = null;
+      lastUsage = null;
+      await saveSnapshot($, draft());
     }
-    if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
-    return pruned ?? next(e);
+    return next(e);
   });
 
   // `/model` moved the main loop: what was running is not any more, and the
@@ -1986,29 +1408,18 @@ export function register(on: On) {
     // snapshot is restored first, or the next hook's restore would put its
     // old model back over this switch.
     settings = await seedSettings($, settings);
-    if (snapshotKey === undefined) {
-      snapshotKey = await snapshotKeyOf($);
-      if (snapshotKey !== null && restoreOnKey)
-        applyState(restoredFrom(snapshotKey, await loadSnapshot($, snapshotKey), await ownerOf($, snapshotKey)));
-      restoreOnKey = true;
-    }
+    if (snapshotKey === undefined) opened(await openSession($, restoreOnKey));
     if (typeof e.to_model === "string") sessionModel = e.to_model;
     running = null;
     unconfirmed = null;
     continueFrom = null;
-    if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+    await saveSnapshot($, draft());
     return next(e);
   });
 
   on("command.run", { command: "jev" }, async ($, e, next) => {
     settings = await seedSettings($, settings);
-    if (snapshotKey === undefined) {
-      snapshotKey = await snapshotKeyOf($);
-      if (snapshotKey !== null && restoreOnKey)
-        applyState(restoredFrom(snapshotKey, await loadSnapshot($, snapshotKey), await ownerOf($, snapshotKey)));
-      restoreOnKey = true;
-    }
-    refreshPlan(settings, Date.now());
+    if (snapshotKey === undefined) opened(await openSession($, restoreOnKey));
     // An older copy hands /jev to the owner: answering itself would report
     // its frozen state and change settings the owner never sees.
     if (
@@ -2024,12 +1435,11 @@ export function register(on: On) {
     const arg = (typeof e.args === "string" ? e.args : "").trim().toLowerCase().replace(/\s+/g, " ");
     const sub = arg.replace(/^-+\s*/, "");
 
-    // The dash-stripped spelling throughout, so `/jev --on` works as
-    // `/jev --sticky` does.
+    // The dash-stripped spelling throughout, so `/jev --on` works too.
     if (sub === "on" || sub === "off") {
       enabled = sub === "on";
       if (!enabled) clearRouting();
-      if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+      await saveSnapshot($, draft());
       return { text: toggleReply(enabled) };
     }
 
@@ -2038,43 +1448,20 @@ export function register(on: On) {
       if (want === "on" || want === "off") {
         settings.priceCheck = want === "on";
         overridden.add("priceCheck");
-        if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+        await saveSnapshot($, draft());
       } else if (want !== "") {
         return { text: unknownCommandReply(sub, false) };
       }
       return {
         text: settings.priceCheck
-          ? "price checks on: a move to a cheaper tier has to save money, cache included, and a move to a dearer one may cost at most the upgrade limit over staying. /jev price off switches on Jev's word and the confidence bar alone."
-          : "price checks off: switches follow Jev and the confidence bar, whatever the cache costs. /jev price on to weigh the cost again.",
-      };
-    }
-
-    if (sub === "compact" || sub.startsWith("compact ")) {
-      const want = sub.slice("compact".length).trim();
-      if (want === "on" || want === "off") {
-        settings.compactOn = want === "on";
-        overridden.add("compactOn");
-        if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
-      } else if (want !== "") {
-        return { text: unknownCommandReply(sub, false) };
-      }
-      // Only TypeSafe direct answers the yes/no questions scoring asks.
-      const gatewayOnly = settings.provider.ok && !settings.providers.some((p) => p.name === "typesafe");
-      const routeName = settings.provider.ok && settings.provider.name !== "gateway" ? `the ${settings.provider.name} route` : "the gateway";
-      return {
-        text:
-          `compaction by Jev ${settings.compactOn ? "on" : "off"}` +
-          (settings.compactOn
-            ? gatewayOnly
-              ? `, but ${routeName} cannot score tool calls, so the engine's own summary runs. Routing through TypeSafe direct (TYPESAFE_API_KEY, with JEV_ROUTER_PROVIDER unset or naming typesafe) enables it.`
-              : ": at each compaction, Jev scores every tool call and the stale ones are dropped or cut; the conversation stays verbatim. /jev compact off restores the engine's summary."
-            : ": the engine's own summary runs. /jev compact on to prune with Jev instead."),
+          ? "price checks on: a move to a cheaper tier has to save money, cache included, and a move to a dearer one may cost at most the upgrade limit over staying. /jev price off follows the router whatever the cache costs."
+          : "price checks off: every switch follows the router, whatever the cache costs. /jev price on weighs the cost again.",
       };
     }
 
     if (sub === "quiet" || sub === "loud") {
       announce = sub === "loud";
-      if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+      await saveSnapshot($, draft());
       return { text: announceReply(announce) };
     }
 
@@ -2086,17 +1473,7 @@ export function register(on: On) {
         if (result.mode === "auto" || result.mode === "render") fallbackToLog = false;
         redraw($);
       }
-      if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
-      return { text: result.text };
-    }
-
-    // `--sticky` as well as `sticky`: the flag spelling is what people reach
-    // for, and refusing it would teach nothing.
-    if (sub === "sticky" || sub.startsWith("sticky ")) {
-      const result = stickyCommand(sub.slice("sticky".length), settings.sticky);
-      if (result.sticky !== settings.sticky) overridden.add("sticky");
-      settings.sticky = result.sticky;
-      if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+      await saveSnapshot($, draft());
       return { text: result.text };
     }
 
@@ -2107,38 +1484,16 @@ export function register(on: On) {
       );
       if (!sameCeiling(result.ceiling, settings.ceiling)) overridden.add("ceiling");
       settings.ceiling = result.ceiling;
-      if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+      await saveSnapshot($, draft());
       return { text: result.text };
     }
 
     if (sub === "tiers" || sub.startsWith("tiers ")) {
-      const result = tiersCommand(sub.slice("tiers".length), settings.excluded);
-      const tiers = tierFilter(result.excluded);
-      if (tiers.excluded.join() !== settings.excluded.join()) overridden.add("excludedTiers");
-      settings.excluded = tiers.excluded;
-      settings.offered = tiers.offered;
-      if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+      const result = tiersCommand(sub.slice("tiers".length), settings.off, settings.plan);
+      if (result.off.join() !== settings.off.join()) overridden.add("off");
+      setOff(settings, result.off);
+      await saveSnapshot($, draft());
       return { text: result.text };
-    }
-
-    if (sub === "stats" || sub.startsWith("stats ")) {
-      const win = windowOf(sub.slice("stats".length).trim() || "7d");
-      if (win === null) return { text: `"/jev ${sub}" is not a window: /jev stats 24h, 7d or 30d (the ledger keeps 30 days).` };
-      if (!settings.ledger) return { text: "The ledger is off (JEV_ROUTER_LEDGER=0): no turns are kept to count." };
-      const now = Date.now();
-      return { text: statsReport(statsOf(await readSince(ledgerStore($), now - win.ms), settings.ttl), win.name, ledgerFailed) };
-    }
-
-    if (sub === "right" || sub === "wrong" || sub.startsWith("wrong ")) {
-      if (!settings.ledger) return { text: "The ledger is off (JEV_ROUTER_LEDGER=0): there is no turn to label." };
-      const named = sub.slice("wrong".length).trim();
-      if (sub !== "right" && !(TIERS as readonly string[]).includes(named))
-        return { text: "Say which tier it should have run on: /jev wrong haiku, sonnet, opus or fable. /jev right agrees with Jev." };
-      const verdict = sub === "right" ? "right" : (named as Tier);
-      // This session's own last decided turn of the main loop: never another
-      // chat's, never a subagent's (the ledger keeps each session apart).
-      const now = Date.now();
-      return { text: labelReply(await labelLedger(ledgerStore($), verdict, now, ledgerSession()), verdict, now) };
     }
 
     // `/jev medium`, `/jev xhigh fable`: an effort on its own is the ceiling
@@ -2154,7 +1509,7 @@ export function register(on: On) {
         const result = ceilingCommand(sub, settings.ceiling);
         if (!sameCeiling(result.ceiling, settings.ceiling)) overridden.add("ceiling");
         settings.ceiling = result.ceiling;
-        if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+        await saveSnapshot($, draft());
         return { text: result.text };
       }
       return { text: unknownCommandReply(sub, legacy) };
@@ -2167,29 +1522,18 @@ export function register(on: On) {
     const cacheLines = cacheReport(cacheMarks, Date.now());
     const report = statusReport({
       enabled,
-      surface,
-      provider: settings.provider,
-      providers: settings.providers.map((p) => p.name),
-      parallel: settings.parallel,
-      preferMs: settings.preferMs,
-      staggerMs: settings.staggerMs,
-      wordings: settings.providers.filter((p) => p.wordingName).map((p) => `${p.model} asked with ${p.wordingName}`),
-      unknownWordings: settings.unknownWordings,
-      timeoutMs: settings.timeoutMs,
-      sticky: settings.sticky,
-      ...(overridden.has("sticky") ? {} : { bars: settings.bars }),
-      upgradeMax: settings.upgradeMax,
-      price: settings.priceCheck,
-      ceiling: settings.ceiling,
-      compactOn: settings.compactOn,
-      compaction: lastCompaction,
-      ttl: settings.ttl,
       cold: cacheExpired,
+      surface,
+      router: settings.router,
+      plan: settings.plan,
+      offered: settings.offered,
+      price: settings.priceCheck,
+      upgradeMax: settings.upgradeMax,
+      ceiling: settings.ceiling,
+      ttl: settings.ttl,
       contextTokens,
       sessionModel,
       running,
-      offered: settings.offered,
-      excluded: settings.excluded,
       announce,
       announceDetail: displayStatusText({
         mode: settings.display,
@@ -2199,11 +1543,6 @@ export function register(on: On) {
       }),
       attempts,
       spent,
-      plan: settings.plan,
-      planExcluded: settings.planExcluded,
-      planNote: settings.planNote,
-      catalog: catalogLine(settings.catalog.result, settings.catalog.loading),
-      models: modelsLine(settings.models.result, settings.models.adoption, settings.models.state),
     });
     return { text: cacheLines.length > 0 ? `${report}\n  prompt cache: ${cacheLines.join(", ")}` : report };
   });
@@ -2212,12 +1551,7 @@ export function register(on: On) {
     // Nothing to grade: the turn is the engine's to run as it is.
     if (typeof e.text !== "string") return next(e);
     settings = await seedSettings($, settings);
-    if (snapshotKey === undefined) {
-      snapshotKey = await snapshotKeyOf($);
-      if (snapshotKey !== null && restoreOnKey)
-        applyState(restoredFrom(snapshotKey, await loadSnapshot($, snapshotKey), await ownerOf($, snapshotKey)));
-      restoreOnKey = true;
-    }
+    if (snapshotKey === undefined) opened(await openSession($, restoreOnKey));
     // After the restore: a resumed session's own /jev off or on is what
     // decides this turn, not the one this process was in before.
     if (!enabled) return next(e);
@@ -2245,95 +1579,69 @@ export function register(on: On) {
       running = unconfirmed.was;
       unconfirmed = null;
     }
-    refreshPlan(settings, Date.now());
     const { offered, ceiling } = settings;
-    // Jev is the long pole of the turn, so it is asked before anything
-    // else is read. A copy that then cedes the turn drops the answer: one
-    // wasted call, only when a stale copy is loaded, is cheaper than a
-    // round trip ahead of Jev on every turn. `askAbort` lets a cede cancel
-    // it in flight, where the fetch honours that (see classify's note);
-    // where it does not, the call still completes and is billed regardless.
+    // What the person typed is graded. A finished task's notification and the
+    // engine's own nudge (which carries no text at all) say nothing about the
+    // work: they go on with the last turn's decision, without a round trip.
     const notification = notificationOf(e.text) !== null;
     const nudge = isEngineNudge(e.text) || e.text.trim() === "";
-    // A task's notification is the engine's words, not the person's.
-    const forced =
-      settings.allowOverride && !notification
-        ? parseOverride(e.text, offered)
-        : null;
-    // A tier `/jev tiers off` dropped since it started running is nothing
-    // safe to continue without asking Jev either: skipping straight to
-    // continuationOf's own check (which would fall back to unrouted anyway)
-    // means Jev is never asked about this notification at all, when a fresh
-    // classify would have routed it properly.
-    const softNotify =
-      settings.notifyContinue &&
-      notification &&
-      continueFrom !== null &&
-      offered.includes(continueFrom.tier);
-    const askAbort = new AbortController();
-    /** Each decision model's part, when several were asked, for the ledger. */
-    let tries: readonly Try[] | undefined;
+    const typed = !notification && !nudge;
     // `NOJEV` first: the turn is not the router's, whatever else it says.
-    const bypass = !notification && !nudge && skipsRouter(e.text);
-    const asking =
-      bypass || isContinuation(e.text) || nudge || softNotify || forced !== null
-        ? null
-        // A task's notification carries the agent's whole result, which can
-        // quote files it read: Jev is told only the task's one-line summary.
-        : notification
-          ? classify($, notificationStateOf(e.text), offered, settings, askAbort.signal, "notification")
-          // Text typed ahead of a notification is still the person's, but
-          // the notification's result is not sent with it.
-          : classify(
-              $,
-              hasNotification(e.text) ? notificationStateOf(e.text) : e.text,
-              offered,
-              settings,
-              askAbort.signal,
-            );
+    const bypass = typed && skipsRouter(e.text);
+    const forced = typed && !bypass && settings.allowOverride ? parseOverride(e.text, offered) : null;
     // A restored session model is checked against the engine's once: when
     // it has changed, a placeholder seeded from the old one no longer says
     // what the session runs on, and holding to it would send a model the
     // session left (a tier turned off included). A routed decision stays:
     // its cache is the conversation's, whatever the session is set to.
     if (liveModelDue !== null) {
-      const restored = liveModelDue.model;
       liveModelDue = null;
       const live = await sessionModelOf($);
       if (live !== null) {
-        // A placeholder (what the session ran on unrouted, never a choice:
-        // no effort confidence, not named, not held) that is not the live
-        // model any more is replaced, whoever's model it was.
-        void restored;
+        // A placeholder (what the session ran on unrouted, chosen by nobody)
+        // that is not the live model any more is replaced, whoever's it was.
         // Only for a model it can read and name: an alias (`opus`,
         // `opusplan`) or one off the ladder says nothing about the cache,
         // and dropping the placeholder for it would lose a warm hold.
         // Checked without making the placeholder: one made records an
         // alias's guess, which must not stand over a routed decision kept.
-        if (
-          sessionDecision(live) !== null &&
-          running !== null &&
-          running.effortConfidence === undefined &&
-          running.forced === undefined &&
-          running.held === undefined &&
-          running.jevFailed === undefined &&
-          !sameModelAs(running.model, live)
-        )
+        if (sessionDecision(live) !== null && running?.session === true && !sameModelAs(running.model, live))
           running = placeholderOf(live);
         sessionModel = live;
       }
     }
+    // What a switch is priced against: the engine's count of what the last
+    // response carried, or ours from its usage. Nothing known means nothing to
+    // protect, so no hold.
     const reported = await contextTokensOf($);
+    const context = reported ?? lastUsage?.context ?? 0;
+    // A session already running on something the router did not route —
+    // resumed without the resume event, `/jev on` after a stretch off, a
+    // plugin loaded into a live session — has a warm cache on its model, and
+    // that is what the first routed switch is held to and priced against.
+    if (typed && !bypass && running === null && context > 0) {
+      // Read now, not as cached: `/model` may have changed it since, and a
+      // placeholder of a model left would hold the turn to it.
+      sessionModel = (await sessionModelOf($)) ?? sessionModel;
+      if (sessionModel !== null) running = placeholderOf(sessionModel);
+    }
+    // The router is the long pole of the turn, so it is asked as soon as what
+    // it has to know is known, and the claim below runs meanwhile. A copy that
+    // then cedes the turn drops the answer: one wasted call, only when a stale
+    // copy is loaded. After a compaction nothing is warm, but the work goes on
+    // where it was, so that is what the router is told.
+    const askAbort = new AbortController();
+    const asking =
+      typed && !bypass && forced === null
+        ? ask($, settings, e.text, { running: running ?? continueFrom, signal: askAbort.signal })
+        : null;
     // With no context yet (a fresh session) nothing tells two sessions
     // apart, so their claims are kept apart by the session's own key.
     const scope = reported ?? snapshotKey ?? null;
     // The session id: always folded into the claim (see turnKey) so a
     // genuinely different warm session that happens to carry the same
     // context does not collide with this one.
-    const sessionId =
-      snapshotKey !== null && snapshotKey.startsWith(SNAPSHOT_PREFIX)
-        ? snapshotKey.slice(SNAPSHOT_PREFIX.length)
-        : null;
+    const sessionId = snapshotKey?.startsWith(SNAPSHOT_PREFIX) ? snapshotKey.slice(SNAPSHOT_PREFIX.length) : null;
     if (!(await claimTurn($, e.text, scope, birth, sessionId))) {
       askAbort.abort();
       ceded.add(e.turnId);
@@ -2351,28 +1659,18 @@ export function register(on: On) {
     // reply anyway: the old one's summary is given up (its turns stay in
     // /jev), rather than an agent that never finishes holding every later
     // summary.
-    if (!notification && !nudge) {
+    if (typed) {
       reply = [];
       replyAgents = new Set();
       replyRouteDeco = null;
       replyLastDeco = null;
     }
 
-    // A bare go-ahead continues the previous turn's work on the previous
-    // turn's decision, without a round trip: Jev is confidently wrong about
-    // these (it grades the text, which is trivial, not the task, which is
-    // whatever was just proposed). The engine's nudge is the same: the task
-    // is mid-flight, and grading the nudge's text would move the model
-    // under it. When there is nothing to continue (first turn, or the
-    // previous turn left the session model), still do not ask Jev — that
-    // would clear sticky with a ~1.00 haiku pick.
     // A task that finished before its reply's last response was summarised
     // (its agent read as completed at that stop) wakes the loop after the
     // summary. That turn is the tail of a reply already closed: it is
     // counted and listed, and writes no second block.
     const task = notificationTaskOf(e.text);
-    // Whether or not the notification continues without asking Jev: a
-    // reply is closed once its summary is written, whatever this turn does.
     const afterSummary =
       notification && task !== null && summarisedAgents.has(task);
 
@@ -2380,66 +1678,33 @@ export function register(on: On) {
     let attempt: Attempt;
     if (bypass) {
       attempt = routerBypassed(e.text);
-    } else if (isContinuation(e.text) || nudge || softNotify) {
+    } else if (!typed) {
       attempt =
         continueFrom !== null
-          ? continuationOf(
-              e.text,
-              continueFrom,
-              ceiling,
-              reported ?? lastUsage?.context ?? null,
-              offered,
-            )
+          ? continuationOf(e.text, continueFrom, ceiling, reported ?? lastUsage?.context ?? null, offered)
           : continuationSkipped(e.text);
-      if (nudge) attempt.kind = "nudge";
-      // A task notification that continues is still the task waking the
-      // loop: the row and the summary say so, with the task's summary in
-      // place of the XML.
-      if (softNotify) {
-        attempt.kind = "notify";
-        attempt.prompt = kept(notificationOf(e.text) ?? attempt.prompt);
-      }
+      attempt.kind = nudge ? "nudge" : "notify";
+      // The row and the summary name the task, in place of the XML.
+      if (notification) attempt.prompt = kept(notificationOf(e.text) ?? attempt.prompt);
     } else {
-      // What a downgrade is priced against: the engine's count of what the
-      // last response carried, or ours from its usage; the last output, or
-      // a typical one, whichever is smaller — a downgrade is weighed exactly
-      // when the coming prompt looks trivial, so a long last output would
-      // overstate it, and overstating output is the side that pays for a
-      // switch it should not have made. Nothing known means nothing to
-      // protect, so no hold.
-      const context = reported ?? lastUsage?.context ?? 0;
-      // A session already running on something the router did not route —
-      // resumed without the resume event, `/jev on` after a stretch off, a
-      // plugin loaded into a live session — has a warm cache on its model,
-      // and that is what the first routed switch is priced against.
-      if (running === null && context > 0) {
-        // Read now, not as cached: `/model` may have changed it since, and a
-        // placeholder of a model left would hold the turn to it.
-        sessionModel = (await sessionModelOf($)) ?? sessionModel;
-        if (sessionModel !== null) running = placeholderOf(sessionModel);
-      }
+      // The last output, or a typical one, whichever is smaller: a downgrade
+      // is weighed exactly when the coming prompt looks trivial, so a long
+      // last output would overstate it, and overstating output is the side
+      // that pays for a switch it should not have made.
       const economics =
         context > 0
           ? {
               contextTokens: context,
-              outputTokens: Math.min(
-                lastUsage?.output ?? TYPICAL_OUTPUT_TOKENS,
-                TYPICAL_OUTPUT_TOKENS,
-              ),
+              outputTokens: Math.min(lastUsage?.output ?? TYPICAL_OUTPUT_TOKENS, TYPICAL_OUTPUT_TOKENS),
               ttl: settings.ttl,
               ...(cacheExpired ? { cold: true } : {}),
             }
           : undefined;
-      const asked = asking === null ? { ok: false as const, reason: "you named the tier, so Jev was not asked", ms: 0 } : await asking;
-      tries = asked.tries;
       attempt = attemptOf(
         e.text,
-        asked,
+        asking === null ? { ok: false, reason: "you named the tier, so the router was not asked", ms: 0 } : await asking,
         offered,
         {
-          sticky: settings.sticky,
-          // `/jev sticky` is the person's word for every decider.
-          ...(overridden.has("sticky") ? {} : { bars: settings.bars }),
           running,
           forced,
           ceiling,
@@ -2454,7 +1719,7 @@ export function register(on: On) {
       // compacted. A resumed session reports its context, and the engine
       // honours the ask there. An engine without the count is read the
       // same way from our own record. The route line and the request say
-      // what will run; `running`, below, keeps what Jev asked.
+      // what will run; `running`, below, keeps what was asked.
       if (
         !answered &&
         reported === null &&
@@ -2465,10 +1730,6 @@ export function register(on: On) {
       }
     }
 
-    // A reply is still open after its turn only while its summary waits on
-    // agents it spawned; one that ended without a summary (interrupted,
-    // failed, quiet) is not waiting for anything.
-    const replyOpen = reply.length > 0 && replyAgents.size > 0;
     // One place where the turn's outcome is settled, so the report and the
     // announcement can never disagree about what happened.
     if (afterSummary) {
@@ -2479,8 +1740,6 @@ export function register(on: On) {
     }
     byTurn.set(e.turnId, attempt);
     trimByTurn(e.turnId);
-    const ledgered = ledgerNew(attempt, e.turnId, tries);
-    if (ledgered) ledgerNote(await writeLedger($, ledgered, ledgerPruneDue()));
 
     // The line goes into the reply's own text, in turn.step below. Render
     // hooks and $.ui.log both drew nothing in the desktop app; the model's
@@ -2488,11 +1747,9 @@ export function register(on: On) {
     // gets no line and no summary: it is the engine prodding a task that is
     // mid-flight, not a reply to the person, and a block under it was the
     // middle of the three that stacked under one reply (seen 2026-09-23).
-    // A task's notification that wakes a reply still open, or one already
-    // summarised, gets none either, routed or not: that reply has its line
-    // (and its summary names every tier it ran on). One that wakes an idle
-    // session opens a reply of its own, and says so.
-    if (announce && !nudge && !softNotify && !(notification && (replyOpen || afterSummary))) {
+    // A task's notification gets none either: it is the same work going on,
+    // and the summary names every tier it ran on.
+    if (announce && typed) {
       pending.add(e.turnId);
       trimSet(pending);
     }
@@ -2502,8 +1759,8 @@ export function register(on: On) {
       trim(decisions);
       latest = attempt.decision;
       // What the next turn holds to is the tier actually running, which on a
-      // held turn is the previous one, not the one Jev named — at the effort
-      // Jev asked for, not the one a first turn ran instead.
+      // held turn is the previous one, not the one the router named — at the
+      // effort it asked for, not the one a first turn ran instead.
       const was = running;
       running = asAsked(attempt.decision);
       continueFrom = running;
@@ -2515,7 +1772,7 @@ export function register(on: On) {
       continueFrom = null;
     }
 
-    if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+    await saveSnapshot($, draft());
 
     return next(e);
   });
@@ -2547,12 +1804,7 @@ export function register(on: On) {
       for await (const chunk of next(e)) yield chunk;
       return;
     }
-    if (snapshotKey === undefined) {
-      snapshotKey = await snapshotKeyOf($);
-      if (snapshotKey !== null && restoreOnKey)
-        applyState(restoredFrom(snapshotKey, await loadSnapshot($, snapshotKey), await ownerOf($, snapshotKey)));
-      restoreOnKey = true;
-    }
+    if (snapshotKey === undefined) opened(await openSession($, restoreOnKey));
     if (
       inert ||
       superseded() ||
@@ -2592,7 +1844,7 @@ export function register(on: On) {
           const now = Date.now();
           if (!MID_TURN.has(chunk.stopReason ?? "") || now - lastMidTurnSave >= MID_TURN_SAVE_MS) {
             lastMidTurnSave = now;
-            if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+            await saveSnapshot($, draft());
           }
         }
         yield chunk;
@@ -2654,7 +1906,7 @@ export function register(on: On) {
     }
     // A subagent's conversation starts at its first step, which runs some
     // efforts as others (FIRST_TURN_EFFORT); every step after is deep in
-    // that conversation and gets what Jev asked.
+    // that conversation and gets what was asked.
     // The ceiling is applied again at each step, so one lowered while the
     // agent runs binds its later requests, as it does a go-ahead's.
     if (decision !== undefined && e.agentId !== undefined) {
@@ -2668,7 +1920,7 @@ export function register(on: On) {
     }
     // The main loop's first-request effort is for that one request: once a
     // response has come back, later steps of the same turn are deep in the
-    // conversation and get what Jev asked.
+    // conversation and get what was asked.
     if (decision !== undefined && e.agentId === undefined && answered) decision = asAsked(decision);
     // A decision that holds to a version guessed from a tier's alias learns
     // the version at the turn's first step: the engine's own model of that
@@ -2768,7 +2020,7 @@ export function register(on: On) {
         unconfirmed = null;
         // Saved now: a turn cut short after this writes nothing else, and a
         // reload would otherwise take back a switch that did happen.
-        if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+        await saveSnapshot($, draft());
       }
       const at = (raw as { index?: unknown }).index;
       if (typeof at === "number" && at > lastIndex) lastIndex = at;
@@ -2849,7 +2101,7 @@ export function register(on: On) {
             yield chunk;
           }
           // Saved now, so a reload later in the turn does not write it twice.
-          if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+          await saveSnapshot($, draft());
           continue;
         }
         if (
@@ -2880,8 +2132,6 @@ export function register(on: On) {
             // either double-subtracted a step already billed or dropped an
             // entire turn from the total. See addUsage's own note.
             spent += addUsage(attempt, usage, settings.ttl);
-            const used = ledgerUsed(attempt);
-            if (used) ledgerNote(await writeLedger($, used, ledgerPruneDue()));
           } else {
             // A step whose turn.start this copy never saw still cost money.
             spent += usageCost(usage.model, usage, settings.ttl) ?? 0;
@@ -2893,8 +2143,8 @@ export function register(on: On) {
               context: carriedOf(usage),
               output: usage.output_tokens,
             };
-            // What answered is what is warm now. An unrouted turn (Jev
-            // timed out) runs on the session model and rewrites the cache
+            // What answered is what is warm now. An unrouted turn (`NOJEV`,
+            // say) runs on the session model and rewrites the cache
             // there; holding to the tier routed before it would send the
             // next turn to a cold cache while calling it a stay.
             // Whatever the resume said had expired, this response wrote,
@@ -2933,11 +2183,8 @@ export function register(on: On) {
             if (!unrouted && continueFrom === null && attempt !== undefined && "decision" in attempt)
               continueFrom = asAsked(attempt.decision);
             if (warm !== null && running !== null && unrouted) {
-              // Same model, but the session's own effort ran and is what
-              // the cache holds; Jev's earlier effort is no longer warm.
-              const { effortConfidence: _, ...rest } = running;
-              void _;
-              running = { ...rest, effort: warm.effort };
+              // Same model, but at the session's own effort, and nobody's choice.
+              running = { ...running, session: true, effort: warm.effort };
             }
           }
           // A step that ends the turn always saves; one that continues it
@@ -2946,7 +2193,7 @@ export function register(on: On) {
           const now = Date.now();
           if (!MID_TURN.has(chunk.stopReason ?? "") || now - lastMidTurnSave >= MID_TURN_SAVE_MS) {
             lastMidTurnSave = now;
-            if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+            await saveSnapshot($, draft());
           }
         }
 
@@ -3038,7 +2285,7 @@ export function register(on: On) {
             replyAgents = new Set();
             replyRouteDeco = null;
             replyLastDeco = null;
-            if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+            await saveSnapshot($, draft());
           }
         }
       }
@@ -3050,9 +2297,7 @@ export function register(on: On) {
       if (unbilled !== null && unbilled.kind === "stop" && unbilled.usage) {
         const usage = normalUsage(unbilled.usage);
         spent += attempt ? addUsage(attempt, usage, settings.ttl) : (usageCost(usage.model, usage, settings.ttl) ?? 0);
-        const used = attempt ? ledgerUsed(attempt) : null;
-        if (used) ledgerNote(await writeLedger($, used, ledgerPruneDue()));
-        if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+        await saveSnapshot($, draft());
       }
     }
   });
@@ -3062,7 +2307,8 @@ export function register(on: On) {
   // subagent's own turn.step does, and it reads the decision kept under the
   // id `next(e)` hands back. Two spawns are left alone: a fork, whose model
   // the engine ignores (it inherits context and model both), and a call that
-  // named a model itself, which is the caller's decision to make.
+  // named a model itself, which is the caller's decision to make — unless the
+  // plan does not cover that model, which would run it on paid credits.
   //
   // The parent's tier is not a hold: a subagent starts with an empty
   // conversation, so there is no cache to keep warm, and the one measured
@@ -3071,18 +2317,14 @@ export function register(on: On) {
   on("agent.spawn", async ($, e, next) => {
     // A spawn the router leaves alone still belongs to the reply that made
     // it, and the reply's summary waits for it like any other.
-    if (!enabled || e.fork || e.model !== undefined || typeof e.prompt !== "string") {
+    settings = await seedSettings($, settings);
+    const unpaid = outsidePlan(e.model, settings.plan);
+    if (!enabled || e.fork || (e.model !== undefined && !unpaid) || typeof e.prompt !== "string") {
       const started = await next(e);
       if (started.agentId !== undefined) replyAgents.add(started.agentId);
       return started;
     }
-    settings = await seedSettings($, settings);
-    if (snapshotKey === undefined) {
-      snapshotKey = await snapshotKeyOf($);
-      if (snapshotKey !== null && restoreOnKey)
-        applyState(restoredFrom(snapshotKey, await loadSnapshot($, snapshotKey), await ownerOf($, snapshotKey)));
-      restoreOnKey = true;
-    }
+    if (snapshotKey === undefined) opened(await openSession($, restoreOnKey));
     if (
       inert ||
       superseded() ||
@@ -3093,32 +2335,22 @@ export function register(on: On) {
     }
 
     const description = typeof e.description === "string" ? e.description : "";
-    // A task's prompt can carry a notification (the model pasting one in):
-    // cut as a typed prompt is, so no result reaches Jev.
-    const asked = await classify(
-      $,
-      hasNotification(e.prompt) ? notificationStateOf(e.prompt) : e.prompt,
-      settings.offered,
-      settings,
-      undefined,
-      "task",
-    );
     const attempt = spawnAttemptOf(
       description,
-      asked,
-      settings.offered,
+      await ask($, settings, e.prompt, { client: "Claude Code (subagent)" }),
       { ...(typeof e.subagentType === "string" ? { type: e.subagentType } : {}), label: description },
       settings.ceiling,
     );
-
     const started = await next(
-      "decision" in attempt ? { ...e, model: attempt.decision.model } : e,
+      "decision" in attempt
+        ? { ...e, model: attempt.decision.model }
+        : unpaid
+          ? { ...e, model: MODEL_OF[settings.offered.at(-1)!] }
+          : e,
     );
     // Recorded once it started: a spawn another hook denied ran nowhere,
     // and is not an agent of the reply.
     if (started.agentId !== undefined) record(attempt);
-    const spawnLedgered = started.agentId !== undefined ? ledgerNew(attempt, `agent:${started.agentId}`, asked.tries) : null;
-    if (spawnLedgered) ledgerNote(await writeLedger($, spawnLedgered, ledgerPruneDue()));
     if (started.agentId !== undefined) {
       // Prefer dropping finished agents over FIFO: blind eviction silently
       // dropped effort routing for resumed agents. Always keep the id we
@@ -3147,7 +2379,7 @@ export function register(on: On) {
         evict((s) => s === undefined);
       }
     }
-    if (snapshotKey && settings && !inert) await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+    await saveSnapshot($, draft());
     return started;
   });
 
@@ -3157,12 +2389,7 @@ export function register(on: On) {
   on("prompt.context", async ($, e, next) => {
     if (inert || superseded()) return next(e);
     settings = await seedSettings($, settings);
-    if (snapshotKey === undefined) {
-      snapshotKey = await snapshotKeyOf($);
-      if (snapshotKey !== null && restoreOnKey)
-        applyState(restoredFrom(snapshotKey, await loadSnapshot($, snapshotKey), await ownerOf($, snapshotKey)));
-      restoreOnKey = true;
-    }
+    if (snapshotKey === undefined) opened(await openSession($, restoreOnKey));
     if (inert || superseded() || (snapshotKey && !(await ownsSession($, snapshotKey, birth, false, nonce)))) {
       inert = true;
       return next(e);
@@ -3194,8 +2421,7 @@ export function register(on: On) {
       isFirstOfReply: e.props.isFirstOfReply === true,
     });
     if (deco === null) return next(e);
-    if (!wasBound && snapshotKey && settings && !inert)
-      await saveSnapshot($, snapshotKey, stateToSave(), firstSave());
+    if (!wasBound) await saveSnapshot($, draft());
     const text = decorateAssistantText(e.props.text, deco);
     if (text === e.props.text) return next(e);
     return next({ ...e, props: { ...e.props, text } });
@@ -3208,7 +2434,7 @@ export function register(on: On) {
     const last = attempts.find((a) => a.kind !== "agent");
     // The last turn's own outcome: one that went unrouted says so, rather
     // than showing the route of the turn before it.
-    const label = enabled && last !== undefined && "skipped" in last ? "jev: not routed" : labelOf(latest, enabled, last?.kind, last?.continued);
+    const label = enabled && last !== undefined && "skipped" in last ? "jev: not routed" : labelOf(latest, enabled);
     const routed = withLabel(Array.isArray(e.props?.modes) ? e.props.modes : [], label);
     const modes = withCacheLabel(routed, settings?.cacheTimer === false ? null : cacheLabel(cacheMarks, Date.now()));
     if (tickerDue()) cacheTicker = tickEverySecond($, cacheWarm, tickerStopped);

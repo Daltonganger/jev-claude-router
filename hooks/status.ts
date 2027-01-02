@@ -8,48 +8,40 @@
  * haiku costs $4.41 vs $0.13`, not `held:haiku·$4.41>$0.125`.
  */
 
-import type { JevResult } from "./jev.ts";
+import type { Asked, Router } from "./router.ts";
 import {
   capTo,
-  barFor,
   ceilingAt,
-  confidenceShareOf,
-  MODEL_OF,
   decisionOf,
-  DEFAULT_STICKY_CONFIDENCE,
   effortNamed,
   EFFORTS,
   forcedDecision,
-  holdsSonnetEffort,
+  MODEL_OF,
   offeredTiers,
-  stickyDecision,
-  SUBAGENT_CONFIDENCE,
-  subagentDecision,
+  PLAN_EXCLUDES,
+  priceHold,
   TIERS,
-  UPGRADE_CONTEXT_TOKENS,
-  upgradeBar,
   withCeiling,
   withinWindow,
-  type Bars,
   type Ceiling,
   type Decision,
+  type Plan,
   type Tier,
 } from "./policy.ts";
-import { sameModelAs,
-  baseModel,
+import {
   breakEvenTokens,
+  fitsWindow,
   isDowngrade,
-  ladderPrice,
-  upgradeVerdict,
+  PRICE,
   priceOfModel,
+  sameModelAs,
   switchVerdict,
+  upgradeVerdict,
   usageCost,
   usd,
-  fitsWindow,
+  type SwitchVerdict,
   type Ttl,
 } from "./pricing.ts";
-import { confidenceSourceOf, labelOf, type ProviderResult } from "./provider.ts";
-import { compactionLine, type Compaction } from "./compactor.ts";
 
 /**
  * What the API said a turn cost, and which model it says answered. The
@@ -83,16 +75,14 @@ export type Attempt = {
    * text. `agent`: a subagent's own loop, which no `turn.start` announces;
    * its model was settled at `agent.spawn`, and its steps carry that. Without
    * this, one prompt that spawned three reviewers read as one reply that
-   * changed model three times. `continue`: a bare go-ahead ("yes"), which
-   * ran on the previous turn's decision without asking Jev. `nudge`: the
-   * engine's own "say what you are doing, then continue", the same way, and
+   * changed model three times. `nudge`: the engine's own "say what you are
+   * doing, then continue", which runs on the previous turn's decision and is
    * announced nowhere but here.
    */
-  kind?: "notify" | "agent" | "continue" | "nudge";
+  kind?: "notify" | "agent" | "nudge";
   /**
-   * Carried on from an earlier turn's decision without asking Jev: a
-   * go-ahead, the engine's nudge, or a task's notification that continued
-   * the reply's route. Its decision's confidence is that earlier turn's.
+   * Carried on from an earlier turn's decision without asking the router: the
+   * engine's nudge, a task's notification, or a turn the router did not answer.
    */
   continued?: true;
   /** For `kind: 'agent'`: which subagent, as `$.agent.list()` describes it. */
@@ -110,25 +100,22 @@ export type AgentTag = {
   label: string;
 };
 
-/**
- * How an answer is read, from the route that gave it: which confidence, and
- * who to name on the route line when it is not Jev. The arguments after
- * `offered` in `decisionOf`.
- */
-function answeredVia(result: { via?: Parameters<typeof labelOf>[0]; model?: string }): ["jev" | "probabilities", string | undefined] {
-  if (result.via === undefined) return ["jev", undefined];
-  const label = labelOf(result.via, result.model);
-  return [confidenceSourceOf(result.via, result.model), label === "Jev" ? undefined : label];
+/** `score 2.10 code · mobius-1`: what decided the turn. Empty when the router was not asked or had no answer. */
+function scoreOf(d: Decision): string {
+  if (d.score === undefined) return "";
+  return d.decider ? `${shortScoreOf(d)} · ${plain(d.decider)}` : shortScoreOf(d);
 }
 
-/** Percent, rounded, for a confidence. */
-const pct = (n: number) => `${Math.round(n * 100)}%`;
+/** The score alone, for the summary: the line above the reply already names who gave it. */
+function shortScoreOf(d: Decision): string {
+  return d.score === undefined ? "" : `score ${d.score.toFixed(2)}${d.domain ? ` ${plain(d.domain)}` : ""}`;
+}
 
 /**
- * Why a turn did not run exactly as Jev asked, in plain words: held on its
- * previous tier for doubt or for price, held on its previous Sonnet effort,
- * forced to a tier the prompt named, capped at the ceiling, or sent the
- * effort a first request runs. Empty when it ran as asked.
+ * Why a turn did not simply run on the level its score falls in, in plain
+ * words: kept where it was by the router, or here for its price or its
+ * length, forced to a tier the prompt named, capped at the ceiling, or sent
+ * the effort a first request runs. Empty when it ran as asked.
  */
 export function reasonsOf(attempt: Attempt): string[] {
   if (!("decision" in attempt)) return [];
@@ -147,30 +134,20 @@ export function reasonsOf(attempt: Attempt): string[] {
             (d.heldCost.limit !== undefined
               ? `, over the ${usd(d.heldCost.limit)} limit`
               : "")
-          : `kept ${kept}: ${d.decider ?? "Jev"} ${pct(d.confidence)} on ${wanted}` +
-            (d.heldBar !== undefined ? `, needs ${pct(d.heldBar)}` : ""),
+          : `kept ${kept}`,
     );
-  }
-  // Kept, unless the tier it was on had outgrown its window: then the
-  // step-up below says where it went.
-  if (d.jevFailed !== undefined)
-    out.push(d.outgrew !== undefined ? `Jev ${words(d.jevFailed)}` : `kept ${d.tier}: Jev ${words(d.jevFailed)}`);
+  } else if (d.stayed !== undefined) out.push(`stayed on ${d.tier}: ${words(d.stayed)}`);
+  if (d.failed !== undefined) out.push(`no score: ${words(d.failed)}`);
   if (d.outgrew !== undefined)
     out.push(
       `${d.outgrew} too long, moved up only to ${d.tier}` +
-        (d.wanted !== undefined && d.wanted !== d.tier ? ` (Jev wanted ${d.wanted})` : ""),
+        (d.wanted !== undefined && d.wanted !== d.tier ? ` (wanted ${d.wanted})` : ""),
     );
-  // Sonnet only: an effort change there re-caches half the prefix.
-  if (d.heldEffort !== undefined) {
-    out.push(
-      `kept ${d.effort}: ${d.decider ?? "Jev"} ${pct(d.effortConfidence ?? 0)} on ${d.heldEffort}`,
-    );
-  }
   if (d.forced) out.push(pickOf(d));
   // The ceiling, and the engine running the capped effort higher on a
-  // conversation's first request, read as one fact: what Jev wanted, what
+  // conversation's first request, read as one fact: what was wanted, what
   // the ceiling allowed, what actually ran. A first request that ran what
-  // Jev wanted anyway was not capped in any way that matters.
+  // was wanted anyway was not capped in any way that matters.
   const capped = d.cappedEffort !== undefined && d.cappedEffort !== d.effort;
   if (capped && d.askedEffort !== undefined)
     out.push(
@@ -218,7 +195,7 @@ function pickOf(d: Decision): string {
   return named === d.tier ? "your pick" : `you picked ${named}`;
 }
 
-/** The tier a step-up says was too long: the running one if it was, else Jev's pick. */
+/** The tier a step-up says was too long: the running one if it was, else the router's pick. */
 function outgrownOf(running: Decision | null, decision: Decision, contextTokens: number): Tier {
   return running !== null && !fitsWindow(running.tier, contextTokens) ? running.tier : decision.tier;
 }
@@ -240,7 +217,6 @@ export function originOf(
   attempt: Pick<Attempt, "kind" | "agent">,
 ): string | null {
   if (attempt.kind === "notify") return "task finished";
-  if (attempt.kind === "continue") return "continuing";
   if (attempt.kind === "nudge") return "continuing";
   if (attempt.kind === "agent")
     return attempt.agent?.type ? `${plain(attempt.agent.type)} agent` : "agent";
@@ -270,14 +246,14 @@ const tagOf = (text: string, tag: string): string | undefined => {
  */
 export function notificationOf(text: string): string | null {
   if (!NOTIFICATION.test(text)) return null;
-  // Read before the result, as what Jev is sent is: a result can quote a
+  // Read before the result, as what the router is sent is: a result can quote a
   // summary or a task id of its own.
   const head = text.split(/<result\b/i)[0]!;
   return plain(tagOf(head, "summary") ?? `task ${tagOf(head, "task-id") ?? "?"}`);
 }
 
 /**
- * What Jev is told about a notification turn: the task's one-line summary,
+ * What the router is told about a notification turn: the task's one-line summary,
  * and any text typed before the envelope, never the task's result, which
  * can quote whatever the agent read.
  */
@@ -361,7 +337,7 @@ function opensWithEnvelope(text: string): boolean {
  * tags, pastes — and whatever follows the envelope (a trailer, queued
  * prompts) cannot be told from the result. Decided for privacy over
  * routing: a prompt that quotes an example envelope has what follows the
- * quote left out of what Jev grades (the model still gets all of it).
+ * quote left out of what is graded (the model still gets all of it).
  */
 function envelopeAt(text: string): number {
   return firstEnvelope(text);
@@ -482,7 +458,7 @@ export function normalUsage(usage: {
 export const PROMPT_KEPT = 400;
 export const kept = (text: string) => {
   // Kept in the history and the store: a task's result, typed ahead of or
-  // not, is no more kept than it is sent to Jev.
+  // not, is no more kept than it is sent to the router.
   const own = NOTIFICATION.test(text) || hasNotification(text) ? notificationStateOf(text) : text;
   return own.length > PROMPT_KEPT ? own.slice(0, PROMPT_KEPT) : own;
 };
@@ -490,32 +466,17 @@ export const kept = (text: string) => {
 export type Status = {
   enabled: boolean;
   /** The resumed session's cache expired and nothing has written it since. */
-  cold?: boolean;
+  cold: boolean;
   surface: string | null;
-  provider: ProviderResult;
-  /** Every provider, in the order they are tried; absent on older callers. */
-  providers?: readonly string[];
-  /** Routes whose model is asked with other wording of the tier question, as "<model> asked with <name>". */
-  wordings?: readonly string[];
-  /** Wording names assigned that no wording has. */
-  unknownWordings?: readonly string[];
-  /** The providers are asked at once (the first named preferred, waiting `preferMs`); absent or false: one after another. */
-  parallel?: boolean;
-  preferMs?: number;
-  /** With `parallel`: how long each later provider waits for those before it before it is asked; 0 or absent: all at once. */
-  staggerMs?: number;
-  timeoutMs: number;
-  /** The confidence a switch must clear, or null when stickiness is off. */
-  sticky: number | null;
-  /** The most an upgrade may cost over staying, or null for no limit. */
-  upgradeMax?: number | null;
-  /** The price checks: on, off, or absent on older callers. */
-  price?: boolean;
+  router: Router;
+  plan: Plan;
+  /** The tiers that can be chosen. */
+  offered: readonly Tier[];
+  /** The price checks, and the most an upgrade may cost over staying (null for no limit). */
+  price: boolean;
+  upgradeMax: number | null;
   /** The most effort each tier may be asked for. */
   ceiling: Ceiling;
-  /** Compaction by Jev: on, and the last one; absent on older callers. */
-  compactOn?: boolean;
-  compaction?: Compaction | null;
   /** Which prompt cache the session writes; the price of a switch depends on it. */
   ttl: Ttl;
   /** The context size the next turn would carry, or null before the first reply. */
@@ -524,24 +485,12 @@ export type Status = {
   sessionModel: string | null;
   /** What the main loop is running on, as the router last saw it; null when nothing yet. */
   running: Decision | null;
-  offered: readonly Tier[];
-  excluded: readonly Tier[];
   announce: boolean;
   /** How announcements are currently delivered (e.g. AssistantMessage, ui.log fallback, inline). */
   announceDetail?: string;
   attempts: readonly Attempt[];
   /** Dollars across every turn the router saw this session, at list price. */
   spent: number;
-  /** `JEV_ROUTER_PLAN` and the tiers it leaves out; absent on older callers. */
-  plan?: string | null;
-  planExcluded?: readonly Tier[];
-  planNote?: string | null;
-  /** Where the catalog came from; absent on older callers. */
-  catalog?: string;
-  /** Confidence bars set for particular decision models; absent or empty when there are none. */
-  bars?: Bars;
-  /** What the model list found and the ladder took from it; absent on older callers. */
-  models?: string;
 };
 
 /**
@@ -558,288 +507,118 @@ type Economics = {
 };
 
 /**
- * What settles a main-loop turn beyond Jev's answer. `sticky` is the bar a
- * switch must clear, or null when switches are free; `running` what the last
- * routed turn ran on; `forced` a tier the prompt itself named, which takes
- * the tier question away from Jev and from stickiness both; `ceiling` the
- * most effort each tier may be asked for; `economics` what a downgrade is
- * priced against, absent when nothing is known about the context yet.
+ * What settles a main-loop turn beyond the router's answer. `running` is what
+ * the last turn ran on; `forced` a tier the prompt itself named, for which the
+ * router is not asked; `ceiling` the most effort each tier may be asked for;
+ * `economics` what a switch is priced against, absent when nothing is known
+ * about the context yet.
  */
 type Hold = {
-  sticky: number | null;
-  /** Bars for particular decision models, used instead of `sticky` for the model that answered. */
-  bars?: Bars;
   running: Decision | null;
   forced?: Tier | null;
   ceiling?: Ceiling;
   economics?: Economics;
-  /** The most an upgrade may cost over staying; null or absent for no limit. */
-  upgradeMax?: number | null;
   /** The downgrade and upgrade price checks; absent reads as off. */
   price?: boolean;
+  /** The most an upgrade may cost over staying; null or absent for no limit. */
+  upgradeMax?: number | null;
 };
 
 /** A typical turn's output when the session has not produced one yet. */
 export const TYPICAL_OUTPUT_TOKENS = 1500;
 
 /**
- * One turn's outcome from Jev's answer, so the three ways a turn can fail to
+ * One turn's outcome from the router's answer, so the ways a turn can fail to
  * route all land in one place and all get announced the same way.
  *
  * This is the only place a main-loop decision is settled: the route the
  * engine applies and the line /jev shows are the same object, so the two
- * cannot disagree. The order is the policy: a named tier first (it needs no
- * answer from Jev at all — effort defaults to medium), then stickiness on
- * the tier (Jev's doubt, or the price of a downgrade), then, for a turn that
- * stays on Sonnet, stickiness on the effort, then the tier's ceiling.
+ * cannot disagree. The order is the policy: the tier the prompt or the router
+ * names, whether that tier can take a prompt this long, what the switch costs,
+ * then the tier's effort ceiling.
  */
-export function attemptOf(
-  text: string,
-  result: JevResult,
-  offered: readonly Tier[],
-  hold: Hold = { sticky: null, running: null },
-): Attempt {
-  // The bar the answerer is held to: its own where one is set, else the session's.
-  if (hold.sticky !== null && hold.bars !== undefined && result.ok) {
-    const bar = barFor(hold.bars, result.via, result.model);
-    if (bar !== undefined && bar !== hold.sticky) hold = { ...hold, sticky: bar };
-  }
+export function attemptOf(text: string, asked: Asked, offered: readonly Tier[], hold: Hold = { running: null }): Attempt {
+  const { running, economics, forced = null, ceiling = ceilingAt("max") } = hold;
   const summary = notificationOf(text);
-  const head =
-    summary === null
-      ? { prompt: kept(text) }
-      : { prompt: kept(summary), kind: "notify" as const };
-  const forced = hold.forced ?? null;
-  // A tier `/jev tiers off` dropped since it started running must not be
-  // actively chosen or held to any more — but simply erasing `hold.running`
-  // here for every such case went too far: it also disabled the window
-  // guard's step-up (nothing to step *from*, so a turn too long for Jev's
-  // pick fell to fully unrouted instead of the next tier up) and, for a
-  // `running` that is only a placeholder seeded from the session model (no
-  // key, nothing ever routed there), stripped the price check's own real
-  // pricing data for no reason — an unrouted turn runs on that same
-  // placeholder anyway, so refusing to weigh it costs money without
-  // stopping anything. `withinWindow` and `stickyDecision` below are given
-  // `offered` instead, and refuse to *land on or stay on* an excluded tier
-  // at their own single decision points, while `hold.running` stays intact
-  // everywhere else — including as the signal that there is something to
-  // step up from, and as the real cache a switch away is priced against.
+  const head = {
+    ms: asked.ms,
+    ...(summary === null ? { prompt: kept(text) } : { prompt: kept(summary), kind: "notify" as const }),
+  };
 
-  if (!result.ok && forced === null) {
-    // No answer from Jev: stay on the tier already running rather than drop
-    // to the session model, which could be a cold cache and a switch back
-    // afterwards. With nothing running, or nothing that fits, the turn is
-    // left to the session model as before.
-    // Only a tier Jev actually routed: a placeholder seeded from the
-    // session model (no key, nothing routed yet) is the session model.
-    if (hold.running !== null && hold.running.effortConfidence !== undefined) {
-      const stay = continuationOf(
-        text,
-        hold.running,
-        hold.ceiling ?? ceilingAt("max"),
-        hold.economics?.contextTokens ?? null,
-        offered,
-      );
-      if ("decision" in stay)
-        return {
-          ...head,
-          ms: result.ms,
-          decision: { ...stay.decision, confidence: 0, jevFailed: result.reason },
-        };
+  if (!asked.ok && forced === null) {
+    // No answer: stay on the tier already running rather than drop to the
+    // session model, which could be a cold cache and a switch back afterwards.
+    // Only on a tier something chose: a placeholder is the session model.
+    if (running !== null && running.session === undefined) {
+      const stay = continuationOf(text, running, ceiling, economics?.contextTokens ?? null, offered);
+      if ("decision" in stay) return { ...head, decision: { ...stay.decision, failed: asked.reason } };
     }
-    return { ...head, ms: result.ms, skipped: result.reason };
+    return { ...head, skipped: asked.reason };
   }
 
-  const fresh = result.ok ? decisionOf(result.answers, offered, ...answeredVia(result)) : null;
-  let decision = forced !== null ? forcedDecision(forced, fresh) : fresh;
-  if (!decision) {
-    return {
-      ...head,
-      ms: result.ms,
-      skipped: "Jev answered but named no tier we offered",
-    };
-  }
-  // First of all, can the tier take a prompt this long? A turn carrying more
-  // than its window is refused by the API, forced or not.
-  if (hold.economics !== undefined) {
-    const fits = withinWindow(
-      decision,
-      hold.running,
-      hold.economics.contextTokens,
-      offered,
-    );
+  const picked = forced !== null ? forcedDecision(forced) : decisionOf((asked as Asked & { ok: true }).answer, running);
+  let decision = picked;
+  if (economics !== undefined) {
+    // First of all, can the tier take a prompt this long? A turn carrying more
+    // than its window is refused by the API, forced or not.
+    const fits = withinWindow(picked, running, economics.contextTokens, offered);
     if (fits === null) {
-      // Neither Jev's pick nor what is running takes a context this long
-      // (haiku past its window, Jev saying haiku again). Rather than leave
-      // the turn to whatever the session model is, go up only as far as the
-      // context needs.
-      // With nothing known to be running, the session model holds the warm
-      // cache, and staying there is cheaper than a cold write anywhere.
-      const step =
-        hold.running === null
-          ? null
-          : stepUp(decision.tier, TIERS.at(-1)!, offered, hold.economics.contextTokens);
-      if (step === null) {
-        return {
-          ...head,
-          ms: result.ms,
-          skipped:
-            `too long for ${decision.tier} (${kOf(hold.economics.contextTokens)})`,
-        };
-      }
-      return {
-        ...head,
-        ms: result.ms,
-        decision: capTo(
-          {
-            tier: step,
-            model: MODEL_OF[step],
-            effort: decision.effort,
-            confidence: decision.confidence,
-            ...(decision.decider !== undefined ? { decider: decision.decider } : {}),
-            ...(decision.effortConfidence !== undefined
-              ? { effortConfidence: decision.effortConfidence }
-              : {}),
-            ...(decision.probabilities !== undefined
-              ? { probabilities: decision.probabilities }
-              : {}),
-            // What was too long: the running tier when it was (a running
-            // tier that fits but was turned off was not outgrown), else
-            // Jev's pick.
-            outgrew: outgrownOf(hold.running, decision, hold.economics.contextTokens),
-            ...(decision.tier !== outgrownOf(hold.running, decision, hold.economics.contextTokens)
-              ? { wanted: decision.tier }
-              : {}),
-            ...(decision.forced ? { forced: true as const } : {}),
-          },
-          hold.ceiling ?? ceilingAt("max"),
-        ),
+      // Neither the pick nor what is running takes a context this long. Rather
+      // than leave the turn to whatever the session model is, go up only as
+      // far as the context needs. With nothing known to be running, the
+      // session model holds the warm cache, and staying there is cheaper than
+      // a cold write anywhere.
+      const step = running === null ? null : stepUp(picked.tier, TIERS.at(-1)!, offered, economics.contextTokens);
+      if (step === null) return { ...head, skipped: `too long for ${picked.tier} (${kOf(economics.contextTokens)})` };
+      const outgrew = outgrownOf(running, picked, economics.contextTokens);
+      decision = {
+        ...picked,
+        tier: step,
+        model: MODEL_OF[step],
+        outgrew,
+        ...(picked.tier !== outgrew ? { wanted: picked.tier } : {}),
       };
+      return { ...head, decision: capTo(decision, ceiling) };
     }
-    if (fits.heldWindow !== undefined) {
-      // Held on the running tier: on Sonnet an effort change still rewrites
-      // much of the cache, so the effort gate applies here as well.
-      const held =
-        !fits.forced &&
-        hold.sticky !== null &&
-        hold.running !== null &&
-        hold.running.effortConfidence !== undefined &&
-        holdsSonnetEffort(fits, hold.running, hold.sticky, hold.ceiling ?? undefined)
-          ? { ...fits, effort: hold.running.effort, heldEffort: fits.effort }
-          : fits;
-      return {
-        ...head,
-        ms: result.ms,
-        decision: capTo(held, hold.ceiling ?? ceilingAt("max")),
-      };
-    }
+    if (fits.heldWindow !== undefined) return { ...head, decision: capTo(fits, ceiling) };
   }
-  // What Jev (or the prompt) picked, before any hold: what a hold that does
-  // not fit gives way to.
-  const picked: Decision | null = decision;
-  const priced = hold.price === true;
-  if ((hold.sticky !== null || priced) && !decision.forced) {
-    const running = hold.running;
-    const downgrade =
-      running !== null && isDowngrade(running.tier, decision.tier);
-    // The same rung on a different model — a session on `claude-opus-5`
-    // that Jev keeps on opus — is a switch to a cold cache too, and priced
-    // like a downgrade; there is no doubt to weigh, Jev agreed on the tier.
-    const lateral =
-      running !== null &&
-      running.tier === decision.tier &&
-      running.model !== decision.model;
-    const fromPrice =
-      running !== null ? (priceOfModel(running.model) ?? ladderPrice(running.tier)) : null;
-    const upgrade =
-      running !== null && !downgrade && !lateral && running.tier !== decision.tier;
-    const verdict =
-      !priced || running === null || fromPrice === null || hold.economics === undefined
-        ? null
-        : downgrade || lateral
-          ? switchVerdict(
-              running.tier,
-              decision.tier,
-              hold.economics.contextTokens,
-              hold.economics.outputTokens,
-              hold.economics.ttl,
-              fromPrice,
-              hold.economics.cold === true,
-            )
-          : upgrade && hold.upgradeMax != null
-            ? upgradeVerdict(
-                running.tier,
-                decision.tier,
-                hold.economics.contextTokens,
-                hold.economics.outputTokens,
-                hold.upgradeMax,
-                hold.economics.ttl,
-                fromPrice,
-                hold.economics.cold === true,
-              )
-            : null;
-    // An upgrade writes the whole context to the dearer tier; past 100k it
-    // has to be surer than the bar.
-    // Sticky off: no confidence bar, the price checks stand on their own.
-    const bar =
-      lateral || hold.sticky === null
-        ? 0
-        : !downgrade && hold.economics !== undefined
-          ? upgradeBar(hold.sticky, hold.economics.contextTokens)
-          : hold.sticky;
-    decision = stickyDecision(decision, running, bar, verdict, offered);
-  }
-  // A forced turn named its tier and runs at medium (Jev is not asked).
-  // The Sonnet effort gate does not get a vote here.
-  if (
-    !decision.forced &&
-    hold.sticky !== null &&
-    hold.running !== null &&
-    // A placeholder for what a session runs on carries no effort Jev
-    // chose; there is nothing to hold to.
-    hold.running.effortConfidence !== undefined &&
-    holdsSonnetEffort(decision, hold.running, hold.sticky, hold.ceiling ?? undefined)
-  ) {
-    decision = {
-      ...decision,
-      effort: hold.running.effort,
-      heldEffort: decision.effort,
-    };
-  }
-  // A hold must fit too: holding to haiku at 190k would send the turn where
-  // the API refuses it. Jev's pick passed the check above, so the hold gives
-  // way to it.
-  if (
-    hold.economics !== undefined &&
-    decision.held !== undefined &&
-    !fitsWindow(decision.tier, hold.economics.contextTokens) &&
-    picked !== null
-  ) {
-    // The tier the hold kept is outgrown, but what held the move (doubt,
-    // or an upgrade over the limit) still stands: go up only as far as the
-    // context needs, the cheapest tier that fits, not all the way to Jev's
-    // pick. When that is Jev's pick, it runs as picked.
-    const held = decision;
-    const step = stepUp(held.tier, picked.tier, offered, hold.economics.contextTokens, true);
-    if (step === null || step === picked.tier) {
-      decision = picked;
-    } else {
-      // What held the move priced haiku against Jev's pick; neither figure
-      // describes the step, so the line says what happened instead.
-      const { heldCost: _c, heldBar: _b, heldWindow: _w, held: _h, heldModel: _m, ...rest } = held;
-      void _c, _b, _w, _h, _m;
-      decision = { ...rest, tier: step, model: MODEL_OF[step], outgrew: held.tier, wanted: picked.tier };
+
+  if (hold.price === true && forced === null) {
+    decision = priceHold(picked, running, verdictOf(picked, running, economics, hold.upgradeMax ?? null), offered);
+    // A hold must fit too: holding to haiku past its window would send the
+    // turn where the API refuses it. What held the move still stands, so it
+    // goes up only as far as the context needs, not all the way to the pick,
+    // which passed the check above.
+    if (decision.held !== undefined && economics !== undefined && !fitsWindow(decision.tier, economics.contextTokens)) {
+      const step = stepUp(decision.tier, picked.tier, offered, economics.contextTokens);
+      decision =
+        step === null || step === picked.tier
+          ? picked
+          : { ...picked, tier: step, model: MODEL_OF[step], outgrew: decision.tier, wanted: picked.tier };
     }
   }
-  decision = capTo(decision, hold.ceiling ?? ceilingAt("max"));
-  return { ...head, ms: result.ms, decision };
+  return { ...head, decision: capTo(decision, ceiling) };
+}
+
+/** What moving from `running` to `picked` costs against staying, or null when nothing is known to price. */
+function verdictOf(picked: Decision, running: Decision | null, economics: Economics | undefined, upgradeMax: number | null): SwitchVerdict | null {
+  if (running === null || economics === undefined) return null;
+  const from = priceOfModel(running.model) ?? PRICE[running.tier];
+  const { contextTokens, outputTokens, ttl, cold = false } = economics;
+  // The same rung on a different model (a session on `claude-opus-5` that
+  // stays on opus) is a switch to a cold cache too, and priced as a downgrade.
+  if (running.tier === picked.tier || isDowngrade(running.tier, picked.tier))
+    return switchVerdict(running.tier, picked.tier, contextTokens, outputTokens, ttl, from, cold);
+  if (upgradeMax === null) return null;
+  return upgradeVerdict(running.tier, picked.tier, contextTokens, outputTokens, upgradeMax, ttl, from, cold);
 }
 
 /**
- * A bare go-ahead's outcome: the previous turn's decision, carried over as
- * is. `held` and the like are dropped, since they described that turn's
- * choice, not this one's; the `continue` tag says what happened here. The
- * ceiling is re-applied so a change mid-session still binds.
+ * A turn that carries on the work of the one before it (a task's notification,
+ * the engine's nudge, or a prompt the router did not answer): that turn's
+ * decision, as is. `held` and the like are dropped, since they described that
+ * turn's choice. The ceiling is re-applied so a change mid-session still
+ * binds. A tier that is not offered any more is nothing to continue.
  */
 export function continuationOf(
   text: string,
@@ -848,62 +627,27 @@ export function continuationOf(
   contextTokens: number | null = null,
   offered: readonly Tier[] = TIERS,
 ): Attempt {
-  const { tier, model, effort, confidence, effortConfidence } = running;
-  // A tier `/jev tiers off` dropped since it started running is nothing
-  // safe to continue: same outcome as having nothing to continue at all
-  // (unrouted, the session model answers) rather than a switch quietly
-  // biased toward a tier the person just turned off.
+  const { tier, model, effort } = running;
   if (!offered.includes(tier)) return continuationSkipped(text);
-  if (contextTokens !== null && !fitsWindow(tier, contextTokens)) {
-    const step = stepUp(tier, TIERS.at(-1)!, offered, contextTokens);
-    if (step === null)
-      return {
-        prompt: kept(text),
-        ms: 0,
-        kind: "continue",
-        skipped: `too long for ${tier} (${kOf(contextTokens)})`,
-      };
-    return {
-      prompt: kept(text),
-      ms: 0,
-      kind: "continue",
-      continued: true,
-      decision: capTo(
-        { tier: step, model: MODEL_OF[step], effort, confidence, effortConfidence, outgrew: tier },
-        ceiling,
-      ),
-    };
-  }
-  return {
-    prompt: kept(text),
-    ms: 0,
-    kind: "continue",
-    continued: true,
-    decision: capTo(
-      { tier, model, effort, confidence, effortConfidence },
-      ceiling,
-    ),
-  };
+  const head = { prompt: kept(text), ms: 0, continued: true as const };
+  if (contextTokens === null || fitsWindow(tier, contextTokens)) return { ...head, decision: capTo({ tier, model, effort }, ceiling) };
+  const step = stepUp(tier, TIERS.at(-1)!, offered, contextTokens);
+  if (step === null) return { prompt: kept(text), ms: 0, skipped: `too long for ${tier} (${kOf(contextTokens)})` };
+  return { ...head, decision: capTo({ tier: step, model: MODEL_OF[step], effort, outgrew: tier }, ceiling) };
 }
 
 /**
- * A bare go-ahead when there is nothing safe to continue (first turn, or the
- * previous turn was unrouted / routing was off). Jev must not be asked: it
- * grades these as trivial at ~1.00 and would clear any sticky bar. The turn
- * stays on the session model.
+ * Such a turn with nothing to continue (the previous one was unrouted, or
+ * routing was off): it stays on the session model. The router is not asked:
+ * the text says nothing about the work.
  */
 export function continuationSkipped(text: string): Attempt {
-  return {
-    prompt: kept(text),
-    ms: 0,
-    kind: "continue",
-    skipped: "nothing to continue",
-  };
+  return { prompt: kept(text), ms: 0, skipped: "nothing to continue" };
 }
 
 /**
  * A prompt that opens with `NOJEV`: the person asked for this turn not to be
- * routed. Jev is not asked; the session model answers, and what was warm
+ * routed. The router is not asked; the session model answers, and what was warm
  * before is not claimed to still be.
  */
 export function routerBypassed(text: string): Attempt {
@@ -915,38 +659,17 @@ export function routerBypassed(text: string): Attempt {
 }
 
 /**
- * A spawned subagent's outcome from Jev's answer to its task. No stickiness
- * and no forcing: a subagent starts with an empty conversation, so there is
- * no cache to hold to, and the tier named in the person's prompt was for the
- * main loop. What there is instead is a confidence floor (`SUBAGENT_CONFIDENCE`),
- * below which the spawn is left on the model it would have had anyway.
+ * A spawned subagent's outcome from the router's answer to its task. Nothing
+ * is held to: a subagent starts with an empty conversation, so there is no
+ * cache to protect, and the tier named in the person's prompt was for the main
+ * loop.
  */
-export function spawnAttemptOf(
-  description: string,
-  result: JevResult,
-  offered: readonly Tier[],
-  agent: AgentTag,
-  ceiling: Ceiling = ceilingAt("max"),
-): Attempt {
-  const head = { prompt: kept(description), kind: "agent" as const, agent };
-  if (!result.ok) return { ...head, ms: result.ms, skipped: result.reason };
-  const fresh = decisionOf(result.answers, offered, ...answeredVia(result));
-  if (!fresh) {
-    return {
-      ...head,
-      ms: result.ms,
-      skipped: "Jev answered but named no tier we offered",
-    };
-  }
-  const decision = subagentDecision(fresh);
-  if (!decision) {
-    return {
-      ...head,
-      ms: result.ms,
-      skipped: `${fresh.decider ?? "Jev"} ${pct(fresh.confidence)} on ${fresh.tier}, needs ${pct(SUBAGENT_CONFIDENCE)}`,
-    };
-  }
-  return { ...head, ms: result.ms, decision: capTo(decision, ceiling) };
+export function spawnAttemptOf(description: string, asked: Asked, agent: AgentTag, ceiling: Ceiling = ceilingAt("max")): Attempt {
+  const head = { prompt: kept(description), ms: asked.ms, kind: "agent" as const, agent };
+  // Without a score there is no reason to take it off the model it would have had.
+  if (!asked.ok || asked.answer.failed !== null)
+    return { ...head, skipped: asked.ok ? asked.answer.failed! : asked.reason };
+  return { ...head, decision: capTo(decisionOf(asked.answer), ceiling) };
 }
 
 /** The last few turns, newest first, so the report stays one screen. */
@@ -957,19 +680,6 @@ function shorten(text: string, width = 44): string {
   // sequences (a model wrote it): dropped, with every line break folded.
   const flat = text.replace(CONTROL, "").replace(/[\s\u0085\u2028\u2029]+/g, " ").trim();
   return flat.length > width ? `${flat.slice(0, width - 1)}…` : flat;
-}
-
-/**
- * `Jev 57%`: how sure Jev was of the tier. Empty when Jev was not asked this
- * turn: a named tier, a go-ahead, or the engine's nudge.
- */
-function sureOf(d: Decision, kind?: Attempt["kind"], continued?: boolean): string {
-  // A notification that carried the reply's route on was not asked about.
-  if (continued) return "";
-  if (kind === "continue" || kind === "nudge") return "";
-  if (d.forced && d.confidence === 0) return "";
-  if (d.jevFailed !== undefined) return "";
-  return `${d.decider ?? "Jev"} ${pct(d.confidence)}`;
 }
 
 /** `opus-5-5` for `claude-opus-5-5-20260901`: the id without its prefix and date. */
@@ -984,18 +694,13 @@ function attemptLine(attempt: Attempt): string {
   const origin = originOf(attempt);
   const what = `${origin ? `[${origin}] ` : ""}${shorten(attempt.prompt)}`;
   if ("skipped" in attempt) {
-    // A subagent's row names the agent first, then why: "under the bar"
-    // and "Jev timed out" are different stories.
+    // A subagent's row names the agent first, then why.
     return attempt.kind === "agent"
       ? `  ${when}  not routed — ${what} · ${words(attempt.skipped)}`
       : `  ${when}  not routed — ${words(attempt.skipped)}`;
   }
   const d = attempt.decision;
-  // A held turn's reason carries the confidence; saying it twice is noise.
-  const notes = [
-    ...(d.held === undefined ? [sureOf(d, attempt.kind, attempt.continued)] : []),
-    ...reasonsOf(attempt),
-  ].filter((n) => n !== "");
+  const notes = [scoreOf(d), ...reasonsOf(attempt)].filter((n) => n !== "");
   return `  ${when}  ${d.tier}·${d.effort}  ${notes.join("; ")}  ${what}`;
 }
 
@@ -1068,10 +773,10 @@ function usageLine(attempt: Attempt): string | null {
  * three times. So the turns are gathered and written once, at the end.
  *
  * Two lines as a rule: what answered and what it cost, then why it did not
- * run as Jev asked, when it did not.
+ * run as asked, when it did not.
  *
- *   fable-5-1 ✓ xhigh · Jev 97% · $0.14 · 130k in (91% cached) · 2k out
- *   kept fable: haiku costs $4.41 vs $0.13
+ *   opus-5-6 ✓ xhigh · score 2.10 code · mobius-1-flash · $0.14 · 130k in (91% cached) · 2k out
+ *   kept opus: haiku costs $4.41 vs $0.13
  *
  * Fenced, because markdown collapses leading whitespace and joins
  * consecutive lines into one paragraph: unfenced, the rows would render as
@@ -1094,17 +799,9 @@ export function replySummary(turns: readonly Attempt[]): string | null {
       head.push(
         `${only.usage ? answeredBy(only) : shortModel(d.model)} ${d.effort}`,
       );
-      // How the tier was settled, always in this spot: Jev's confidence, the
-      // prompt's own pick, or a go-ahead carrying the last one on.
-      // A held turn's confidence is in the tier it did not move to; the
-      // note under this line says so, so none is shown here.
-      const how = d.forced
-        ? pickOf(d)
-        : only.kind === "continue" || only.kind === "nudge"
-          ? "continuing"
-          : d.held !== undefined
-            ? ""
-            : sureOf(d, only.kind, only.continued);
+      // How the tier was settled, always in this spot: the score, the
+      // prompt's own pick, or the nudge carrying the last one on.
+      const how = d.forced ? pickOf(d) : only.kind === "nudge" ? "continuing" : shortScoreOf(d);
       if (how !== "") head.push(how);
     } else {
       head.push(only.usage ? answeredBy(only) : "session model");
@@ -1164,7 +861,7 @@ export function replySummary(turns: readonly Attempt[]): string | null {
     rows.push(`agents: ${legs.join(", ")}`);
   }
 
-  // Why a turn did not run exactly as Jev asked.
+  // Why a turn did not run exactly as asked.
   // (How the tier was settled is on the first line already; a multi-turn
   // reply counts its wake-ups and nudges there.)
   main.forEach((t, i) => {
@@ -1205,110 +902,34 @@ export function statusReport(status: Status): string {
   lines.push(`  routing   ${status.enabled ? "on" : "off (/jev on)"}`);
   lines.push(`  surface   ${status.surface === null ? "unknown" : plain(status.surface)}`);
 
-  if (status.provider.ok) {
-    const key = {
-      typesafe: "TYPESAFE_API_KEY",
-      gateway: "AI_GATEWAY_API_KEY",
-      openrouter: "OPENROUTER_API_KEY",
-      commandcode: "COMMANDCODE_API_KEY",
-      opencode: "OPENCODE_API_KEY",
-      opencodego: "OPENCODE_API_KEY",
-      router: "ROUTER_BASE_URL",
-      vllm: "VLLM_SR_API_KEY",
-    }[status.provider.name];
-    lines.push(
-      `  provider  ${status.provider.name} · ${key} is set · ${plain(status.provider.model)}` +
-        (status.provider.name === "router"
-          ? ` · confidence read from probabilities`
-          : ""),
-    );
-    if (status.providers !== undefined && status.providers.length > 1)
-      lines.push(
-        status.parallel
-          ? status.staggerMs
-            ? `  deciders  ${status.providers.join(", ")}, each next one asked ${status.staggerMs}ms after the one before without an answer, or at once when it fails (the first named wins if it answers within ${status.preferMs ?? 0}ms of another)`
-            : `  deciders  ${status.providers.join(", ")} at once (the first named wins if it answers within ${status.preferMs ?? 0}ms of another)`
-          : `  fallback  ${status.providers.join(" → ")} (the next is asked when one fails at once)`,
-      );
-  } else {
-    // The reason names the fix: a missing key, a bad base URL, a provider
-    // forced without its key. "No keys" alone sent people after the wrong one.
-    lines.push(`  provider  NOT SET UP — ${words(status.provider.reason)}; nothing will route`);
-  }
-
-  for (const w of status.wordings ?? []) lines.push(`  wording   ${w}`);
-  if (status.unknownWordings?.length)
-    lines.push(`  wording   unknown: ${status.unknownWordings.join(", ")} (in neither the plugin nor the catalog; the router's own is used)`);
-  lines.push(`  budget    ${status.timeoutMs}ms`);
+  // The reason names the fix: a missing key, a bad address.
   lines.push(
-    `  sticky    ${
-      status.sticky === null
-        ? "off (/jev sticky on)"
-        : `on, switch needs ${pct(status.sticky)} ` +
-          `(${pct(upgradeBar(status.sticky, UPGRADE_CONTEXT_TOKENS))} up past ` +
-          `${kOf(UPGRADE_CONTEXT_TOKENS)})`
+    status.router.ok
+      ? `  router    ${new URL(status.router.url).host}: the decision models, scores and thresholds are on its web page`
+      : `  router    NOT SET UP — ${words(status.router.reason)}; nothing will route`,
+  );
+  const left = PLAN_EXCLUDES[status.plan];
+  lines.push(`  plan      ${status.plan}${left.length > 0 ? `: ${left.join(", ")} never chosen (JEV_ROUTER_PLAN=max or api)` : ""}`);
+  const off = TIERS.filter((t) => !status.offered.includes(t) && !left.includes(t));
+  lines.push(`  tiers     ${status.offered.join(", ")}${off.length > 0 ? ` (off: ${off.join(", ")})` : ""}`);
+  lines.push(
+    `  price     ${
+      status.price
+        ? "on, a downgrade has to pay" +
+          (status.upgradeMax === 0
+            ? ", an upgrade may not cost more than staying"
+            : status.upgradeMax !== null
+              ? `, an upgrade may cost ${usd(status.upgradeMax)} over staying`
+              : "")
+        : "off (/jev price on)"
     }`,
   );
-  if (status.price !== undefined)
-    lines.push(
-      `  price     ${
-        status.price
-          ? "on, a downgrade has to pay" +
-            (status.upgradeMax === 0
-              ? ", an upgrade may not cost more than staying"
-              : status.upgradeMax != null
-                ? `, an upgrade may cost ${usd(status.upgradeMax)} over staying`
-                : "")
-          : "off (/jev price on)"
-      }`,
-    );
-  if (status.sticky !== null && status.bars !== undefined && Object.keys(status.bars).length > 0)
-    lines.push(
-      `  bars      ${Object.entries(status.bars).map(([k, v]) => `${plain(k)} ${pct(v)}`).join(", ")} (the bar above applies to any other)`,
-    );
   lines.push(`  ceiling   ${ceilingLine(status.ceiling)}`);
-  if (status.compactOn !== undefined)
-    lines.push(
-      `  compact   ${
-        status.compactOn
-          ? `${
-              status.provider.ok && status.provider.name !== "typesafe"
-                ? `on, but ${status.provider.name === "gateway" ? "the gateway" : `the ${status.provider.name} route`} cannot score tool calls (needs TypeSafe direct): the engine summarises`
-                : "on, Jev prunes tool calls"
-            }${status.compaction ? ` · last: ${compactionLine(status.compaction)}` : ""}`
-          : "off (/jev compact on)"
-      }`,
-    );
   lines.push(`  session   ${sessionLine(status)}`);
   lines.push(`  cache     ${cacheLine(status)}`);
-  lines.push(`  tiers     ${status.offered.join(", ")}`);
   lines.push(
     `  announce  ${status.announce ? (status.announceDetail ?? "on, a line per turn") : "off (/jev loud)"}`,
   );
-  // Derived from `offered`, not the raw `excluded` field: `offeredTiers`
-  // falls back to the full ladder when every tier is named excluded (an
-  // env-misconfigured JEV_ROUTER_EXCLUDE, say), and the raw field would
-  // then say every tier is both offered (line above) and excluded — the
-  // `tiers` line above is already correct either way, and this one must
-  // agree with it rather than with what was merely asked for.
-  const notOffered = TIERS.filter((t) => !status.offered.includes(t));
-  if (notOffered.length > 0) {
-    lines.push(`  excluded  ${notOffered.join(", ")}`);
-  }
-  if (status.plan !== undefined)
-    lines.push(
-      `  plan      ${
-        status.plan === null
-          ? "not set (JEV_ROUTER_PLAN=pro|max|api); every tier is offered"
-          : `${status.plan}${
-              (status.planExcluded ?? []).length > 0
-                ? `, does not cover ${(status.planExcluded ?? []).join(", ")}`
-                : ", every tier covered"
-            }${status.planNote ? ` — ${words(status.planNote)}` : ""}`
-      }`,
-    );
-  if (status.catalog !== undefined) lines.push(`  catalog   ${status.catalog}`);
-  if (status.models !== undefined) lines.push(`  models    ${status.models}`);
   if (status.spent > 0) lines.push(`  spent     ${usd(status.spent)} this session`);
 
   lines.push("");
@@ -1366,8 +987,8 @@ function cacheLine(status: Status): string {
         to,
         out,
         status.ttl,
-        priceOfModel(running.model) ?? ladderPrice(from),
-        status.cold === true,
+        priceOfModel(running.model) ?? PRICE[from],
+        status.cold,
       );
       // Never a figure above the real one: under 1k it is shown whole.
       parts.push(
@@ -1383,8 +1004,8 @@ function cacheLine(status: Status): string {
 /** The reply to `/jev on`, `/jev off` and anything unrecognised. */
 export function toggleReply(enabled: boolean): string {
   return enabled
-    ? "Jev routing on. The next turn picks its own model."
-    : "Jev routing off. Turns run on the session model.";
+    ? "Routing on. The next turn picks its own model."
+    : "Routing off. Turns run on the session model.";
 }
 
 /**
@@ -1395,9 +1016,9 @@ export function toggleReply(enabled: boolean): string {
  * and dimmer text. Neither a render hook nor `$.ui.log` drew anything in the
  * desktop app, so this is the styling that is actually available.
  *
- *   > ✳️ fable · xhigh · Jev 57% · 324ms
- *   > ✳️ fable · low · kept fable: haiku costs $1.02 vs $0.020 · 352ms
- *   > ⚠️ not routed: typesafe said HTTP 401
+ *   > ✳️ opus · xhigh · score 2.10 code · mobius-1-flash · 224ms
+ *   > ✳️ opus · low · score 0.12 information · mobius-1-flash · kept opus: haiku costs $1.02 vs $0.020 · 252ms
+ *   > ⚠️ not routed: HTTP 401
  */
 export function liveLine(attempt: Attempt): string {
   // One line, always: a reason carrying a newline (an engine error, say)
@@ -1409,7 +1030,7 @@ export function liveLine(attempt: Attempt): string {
   const parts = [
     d.tier,
     d.effort,
-    ...(d.held === undefined ? [sureOf(d, attempt.kind, attempt.continued)] : []),
+    scoreOf(d),
     ...reasonsOf(attempt),
     ...(originOf(attempt) ? [originOf(attempt)!] : []),
     // A clock stepped back mid-call gives a negative span; it reads as 0.
@@ -1434,7 +1055,7 @@ export const FOOTER_SEPARATOR = "\n\n";
 
 /**
  * A route line's own shape, as `liveLine` writes it: a tier, and the time
- * Jev took at the end; or the not-routed warning. Matching the shape, not
+ * the decision took at the end; or the not-routed warning. Matching the shape, not
  * just the opening `> ⚠️ `, keeps a warning callout the model writes itself
  * ("> ⚠️ This force-pushes.") from being taken for a copied line.
  */
@@ -1533,20 +1154,6 @@ function couldBeRouteLine(partial: string): boolean {
   const line = partial.slice(0, ROUTE_LINE_MAX + 1).split("\n", 1)[0]!;
   return LINE_STARTS.some((s) => s.startsWith(line) || line.startsWith(s));
 }
-
-/**
- * The rule under a route line, after the line's own newline: the canonical
- * form (a blank line before it, which is what this plugin itself writes —
- * REPLY_SEPARATOR) and the bare form `IMITATED_LINE` also strips (the rule
- * directly under the line, no blank line). Streamed a few characters at a
- * time, a copied line's rule can arrive as either shape; checking only the
- * canonical one against `rest` let a bare split ("> ✳️ … · 12ms\n", then
- * "-", then "--\n\n") desync from LINE_RULE at the very first "-" (it does
- * not start with "\n"), settle immediately, and leak the tail of the rule
- * ("---\n\n") through as ordinary text.
- */
-const LINE_RULE = "\n---\n\n";
-const LINE_RULE_BARE = "---\n\n";
 
 /**
  * The most a summary the model copied can run to. The plugin's own is a
@@ -1751,9 +1358,9 @@ export class ImitationFilter<C extends { kind: "text"; index: number; text: stri
  */
 export function unknownCommandReply(arg: string, legacy: boolean): string {
   const usage =
-    "/jev (status), stats [24h|7d|30d], right, wrong <tier>, on, off, quiet, loud, display [auto|render|log|inline], sticky [off|0.6], price [on|off], " +
-    "compact [on|off], tiers [on|off <tier>], ceiling <effort> [tiers], " +
-    "or an effort on its own (/jev xhigh fable).";
+    "/jev (status), on, off, quiet, loud, display [auto|render|log|inline], price [on|off], " +
+    "tiers [on|off <tier>], ceiling <effort> [tiers], or an effort on its own (/jev xhigh opus). " +
+    "How prompts are judged, the history and your verdicts are on 2631-Router's web page.";
   return legacy
     ? `"/jev ${arg}" was one of the old effort toggles; the ceiling replaced them. ` +
         `Try /jev ceiling xhigh to allow up to xhigh, or /jev ceiling medium to cap there. ${usage}`
@@ -1763,140 +1370,42 @@ export function unknownCommandReply(arg: string, legacy: boolean): string {
 /** The reply to `/jev quiet` and `/jev loud`. */
 export function announceReply(announce: boolean): string {
   return announce
-    ? "Jev will announce each route in the transcript."
-    : "Jev will route quietly. Run /jev to see what it has been doing.";
+    ? "Each route is announced in the transcript."
+    : "Routing quietly. Run /jev to see what it has been doing.";
 }
 
 /**
- * Reads `/jev sticky`, `/jev sticky off`, `/jev sticky 0.6` and says what the
- * bar is now. `current` is the session's bar, or null when it is off.
- *
- * A bare `sticky` keeps a bar already set rather than resetting it to the
- * default, so turning it off and on again does not silently lose a tuned
- * value. A number that cannot be a confidence changes nothing and says so,
- * rather than falling back to the default: an unnoticed 0.75 is worse than a
- * refusal, since the point of the bar is knowing which one you are running.
+ * Reads `/jev tiers`, `/jev tiers off haiku`, `/jev tiers on haiku`: which
+ * tiers the router may choose from. Turning off the last one is refused
+ * (`/jev off` is for that), and so is turning on one the plan does not cover:
+ * that would run it on paid credits.
  */
-export function stickyCommand(
-  rest: string,
-  current: number | null,
-): { sticky: number | null; text: string } {
-  const arg = rest.trim().toLowerCase();
-
-  // The words JEV_ROUTER_STICKY reads as off. `0` stays a bar out of range.
-  if (arg === "off" || arg === "false" || arg === "no" || arg === "none") {
-    return {
-      sticky: null,
-      text: "No confidence bar: switches follow Jev, subject to the price checks (/jev price). /jev sticky brings the bar back.",
-    };
-  }
-
-  if (arg === "" || arg === "on") {
-    const bar = current ?? DEFAULT_STICKY_CONFIDENCE;
-    return { sticky: bar, text: stuckAt(bar) };
-  }
-
-  const ratio = confidenceShareOf(arg);
-  if (ratio === null) {
-    return {
-      sticky: current,
-      text:
-        `"${rest.trim()}" is not a confidence. Give a number between 0 and 1 ` +
-        "(0.6), or a percentage (60).",
-    };
-  }
-  return { sticky: ratio, text: stuckAt(ratio) };
-}
-
-function stuckAt(bar: number): string {
-  return (
-    `Holding the tier until Jev is ${pct(bar)} sure of a switch, ` +
-    "/jev sticky off removes the bar; the price checks are /jev price."
-  );
-}
-
-/**
- * Reads `/jev tiers`, `/jev tiers off fable`, `/jev tiers on fable`. A bare
- * `tiers` reports which are offered; `off <tier>...` drops one or more from
- * the question Jev is asked, `on <tier>...` puts them back. At least one
- * tier is always named — `off` alone would either do nothing (there is
- * nothing to default to dropping) or, taken as "drop every tier", trip
- * `offeredTiers`'s own fallback to the full ladder and silently undo itself,
- * which would read as broken rather than as a no-op. The same reasoning
- * refuses turning off the one tier still on: that is what `/jev off` (no
- * tier name) is for, and letting it happen here would look identical to
- * having no effect while actually meaning something different underneath.
- */
-export function tiersCommand(
-  rest: string,
-  current: readonly Tier[],
-): { excluded: Tier[]; text: string } {
+export function tiersCommand(rest: string, off: readonly Tier[], plan: Plan): { off: Tier[]; text: string } {
+  const say = (text: string, next: readonly Tier[] = off) => ({ off: [...next], text });
   // Commas and semicolons separate as spaces do, as JEV_ROUTER_EXCLUDE reads them.
-  const parts = rest.trim().toLowerCase().split(/[\s,;]+/).filter(Boolean);
-  if (parts.length === 0) {
-    return { excluded: [...current], text: tiersReply(current) };
-  }
-  const [onOff, ...names] = parts;
-  if (onOff !== "on" && onOff !== "off") {
-    return {
-      excluded: [...current],
-      text: `"${onOff}" is not on or off. /jev tiers off fable drops a tier, /jev tiers on fable brings it back.`,
-    };
-  }
-  if (names.length === 0) {
-    return {
-      excluded: [...current],
-      text: `Name at least one tier: ${TIERS.join(", ")}. /jev tiers ${onOff} fable.`,
-    };
-  }
+  const [onOff, ...names] = rest.trim().toLowerCase().split(/[\s,;]+/).filter(Boolean);
+  if (onOff === undefined) return say(tiersReply(off, plan));
+  if (onOff !== "on" && onOff !== "off")
+    return say(`"${onOff}" is not on or off. /jev tiers off haiku drops a tier, /jev tiers on haiku brings it back.`);
+  if (names.length === 0) return say(`Name at least one tier: ${TIERS.join(", ")}. /jev tiers ${onOff} haiku.`);
   const unknown = names.filter((n) => !(TIERS as string[]).includes(n));
-  if (unknown.length > 0) {
-    return {
-      excluded: [...current],
-      text:
-        `"${unknown.join(", ")}" ${unknown.length === 1 ? "is" : "are"} not ` +
-        `a tier. Use ${TIERS.join(", ")}.`,
-    };
-  }
-  const dropped = new Set(current);
-  for (const name of names as Tier[]) {
-    if (onOff === "off") dropped.add(name);
-    else dropped.delete(name);
-  }
-  if (onOff === "off" && dropped.size >= TIERS.length) {
-    // The tier to spare is the last-named one that was actually on before
-    // this command — not simply the last name given: a name already off
-    // (redundant, or a duplicate) is not the one putting every tier out,
-    // and "sparing" it would leave the real offender dropped and an
-    // already-off tier back on, the opposite of what was asked and of what
-    // the reply below says happened.
-    const wasOn = names.filter((n) => !current.includes(n as Tier)) as Tier[];
-    const kept = wasOn[wasOn.length - 1] ?? (names[names.length - 1] as Tier);
-    dropped.delete(kept);
-    return {
-      excluded: TIERS.filter((t) => dropped.has(t)),
-      text: `At least one tier has to stay on; left ${kept} alone. /jev off turns routing off entirely.`,
-    };
-  }
-  const excluded = TIERS.filter((t) => dropped.has(t));
-  return { excluded, text: tiersReply(excluded) };
+  if (unknown.length > 0)
+    return say(`"${unknown.join(", ")}" ${unknown.length === 1 ? "is" : "are"} not a tier. Use ${TIERS.join(", ")}.`);
+  const paid = names.filter((n) => PLAN_EXCLUDES[plan].includes(n as Tier));
+  if (onOff === "on" && paid.length > 0)
+    return say(`${paid.join(", ")} is not in the ${plan} plan and would run on paid credits, so the router never chooses it. JEV_ROUTER_PLAN names another plan.`);
+  const next = TIERS.filter((t) => (names.includes(t) ? onOff === "off" : off.includes(t)));
+  if (TIERS.every((t) => next.includes(t) || PLAN_EXCLUDES[plan].includes(t)))
+    return say("At least one tier has to stay on. /jev off turns routing off entirely.");
+  return say(tiersReply(next, plan), next);
 }
 
-function tiersReply(excluded: readonly Tier[]): string {
-  // Through `offeredTiers`, not a plain "everything not in excluded": naming
-  // every tier excluded (JEV_ROUTER_EXCLUDE misconfigured, say — the
-  // command itself never lets this happen) falls back to the full ladder
-  // rather than offering nothing, and the reply must describe what is
-  // actually offered, not what was merely asked to be dropped.
-  const on = offeredTiers(new Set(excluded));
-  if (on.length === TIERS.length) {
-    return `Every tier is offered to Jev: ${TIERS.join(", ")}. /jev tiers off fable drops one.`;
-  }
-  const off = TIERS.filter((t) => !on.includes(t));
-  return (
-    `${on.join(", ")} offered; ${off.join(", ")} off. ` +
-    "/jev tiers on brings a dropped one back."
-  );
+function tiersReply(off: readonly Tier[], plan: Plan): string {
+  const on = offeredTiers(off, plan);
+  const dropped = TIERS.filter((t) => !on.includes(t) && !PLAN_EXCLUDES[plan].includes(t));
+  return dropped.length === 0
+    ? `The router chooses from ${on.join(", ")}. /jev tiers off haiku drops one.`
+    : `The router chooses from ${on.join(", ")}; ${dropped.join(", ")} off. /jev tiers on brings one back.`;
 }
 
 /**
@@ -1943,7 +1452,7 @@ export function ceilingCommand(
 
 function ceilingReply(ceiling: Ceiling): string {
   return (
-    `Effort ceiling: ${ceilingLine(ceiling)}. Jev's pick above it is capped ` +
+    `Effort ceiling: ${ceilingLine(ceiling)}. Anything above it is capped ` +
     "and the line says what it wanted. /jev ceiling xhigh raises every " +
     "tier, /jev ceiling xhigh fable one, /jev ceiling off lifts them."
   );

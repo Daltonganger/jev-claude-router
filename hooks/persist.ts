@@ -15,7 +15,6 @@
  * referred to by index.
  */
 
-import type { Compaction } from "./compactor.ts";
 import { marksOf, type CacheMark } from "./cachetimer.ts";
 import {
   DISPLAY_MODES,
@@ -23,10 +22,8 @@ import {
   type DisplayMode,
   type SavedDecoration,
 } from "./display.ts";
-import { EFFORTS, MODEL_ID, TIERS, type Ceiling, type Decision } from "./policy.ts";
+import { EFFORTS, MODEL_ID, TIERS, type Ceiling, type Decision, type Tier } from "./policy.ts";
 import { tierOfModel } from "./pricing.ts";
-
-/** A model id as the engine spells one: `claude-opus-5-5[1m]`, a Bedrock or Vertex id. */
 
 /**
  * The most entries any list in a snapshot can hold: the router keeps far
@@ -36,7 +33,8 @@ import { tierOfModel } from "./pricing.ts";
 const LIST_MAX = 1_000;
 import type { Attempt } from "./status.ts";
 
-export const SNAPSHOT_VERSION = 1;
+/** 2: decisions carry the router's score instead of a confidence. An older snapshot starts over. */
+export const SNAPSHOT_VERSION = 2;
 
 /** Keys under which snapshots are kept, one per session. */
 export const SNAPSHOT_PREFIX = "session:";
@@ -45,7 +43,7 @@ export const SNAPSHOT_PREFIX = "session:";
 export const SNAPSHOTS_KEPT = 20;
 
 /** The settings a `/jev` command can set, which then outrank the environment. */
-export const OVERRIDABLE = ["sticky", "ceiling", "excludedTiers", "compactOn", "priceCheck", "display"] as const;
+export const OVERRIDABLE = ["ceiling", "off", "priceCheck", "display"] as const;
 export type Overridable = (typeof OVERRIDABLE)[number];
 
 export type State = {
@@ -75,33 +73,19 @@ export type State = {
   announce: boolean;
   /** A response has been received in this conversation: no request is its first any more. */
   answered: boolean;
-  sticky: number | null;
   ceiling: Ceiling;
-  /**
-   * Tiers `/jev tiers off` dropped from the question Jev is asked.
-   * `undefined` only comes back from `unpack` on a snapshot from before this
-   * field existed — never from `pack`, which always writes the live array —
-   * and means "this snapshot has no opinion", not "nothing is excluded": the
-   * caller should leave the environment's own `JEV_ROUTER_EXCLUDE` seeding
-   * in place rather than overwrite it with an empty array.
-   */
-  excludedTiers: string[] | undefined;
-  /** Compaction by Jev is on. */
-  compactOn: boolean;
+  /** Tiers `/jev tiers off` (or the environment) turned off; the plan's own exclusions are not in it. */
+  off: Tier[];
   /** The downgrade and upgrade price checks are on. */
   priceCheck: boolean;
   /**
    * The settings above that a `/jev` command set this session; only these
    * are restored over the environment, so a reload or resume still follows
    * a changed `JEV_ROUTER_*` for everything no command touched.
-   * `undefined` only from `unpack` on a snapshot from before this field
-   * existed, which restores every setting, as those snapshots always did.
    */
-  overridden: Overridable[] | undefined;
+  overridden: Overridable[];
   /** Agents whose reply's summary was written: their late wake-up joins no block. */
   summarisedAgents: string[];
-  /** The last compaction Jev was asked about, for /jev. */
-  compaction: Compaction | null;
   /**
    * What was running before the last turn switched, while no response has
    * confirmed the switch; null when there is nothing to take back.
@@ -109,21 +93,15 @@ export type State = {
   unconfirmed: { was: Decision | null } | null;
   /** The engine said the resumed session's cache expired, and no response has written it since. */
   cacheExpired: boolean;
-  /**
-   * When each model's prompt cache was last read or written, for the countdown.
-   * `undefined` only from `unpack` on a snapshot from before this field existed.
-   */
-  cacheMarks?: CacheMark[];
-  /**
-   * How route lines and summaries are shown (`auto`, `render`, `log`, `inline`).
-   * `undefined` only from `unpack` on a snapshot from before this field existed.
-   */
-  display?: DisplayMode;
+  /** When each model's prompt cache was last read or written, for the countdown. */
+  cacheMarks: CacheMark[];
+  /** How route lines and summaries are shown (`auto`, `render`, `log`, `inline`). */
+  display: DisplayMode;
   /**
    * Bound `AssistantMessage` decorations (`requestId` → route line / summary)
    * so resumed sessions keep drawing them without storing them in model text.
    */
-  decorations?: SavedDecoration[];
+  decorations: SavedDecoration[];
   /** When the snapshot was written; only from `unpack`, since `pack` stamps its own. */
   savedAt?: number;
 };
@@ -161,7 +139,7 @@ export function pack(state: State): Packed {
     reply: state.reply.map(ref),
     replyAgents: [...state.replyAgents],
     spawned: state.spawned.map(([id, a]) => [id, ref(a)]),
-    unrouted: (state.unrouted ?? []).map(([id, a]) => [id, ref(a)]),
+    unrouted: state.unrouted.map(([id, a]) => [id, ref(a)]),
     turns: state.turns.map(([id, a]) => [id, ref(a)]),
     decisions: state.decisions,
     pending: [...state.pending],
@@ -175,19 +153,16 @@ export function pack(state: State): Packed {
     enabled: state.enabled,
     announce: state.announce,
     answered: state.answered,
-    sticky: state.sticky,
     ceiling: state.ceiling,
-    excludedTiers: state.excludedTiers,
-    compactOn: state.compactOn,
+    off: state.off,
     priceCheck: state.priceCheck,
     overridden: state.overridden,
     summarisedAgents: state.summarisedAgents,
-    compaction: state.compaction,
     unconfirmed: state.unconfirmed,
     cacheExpired: state.cacheExpired,
-    cacheMarks: [...(state.cacheMarks ?? [])],
-    ...(state.display !== undefined ? { display: state.display } : {}),
-    decorations: [...(state.decorations ?? [])],
+    cacheMarks: [...state.cacheMarks],
+    display: state.display,
+    decorations: [...state.decorations],
   };
 }
 
@@ -198,8 +173,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 
 /**
- * A decision as the router writes one: a tier and effort it knows, a model
- * id, a confidence 0–1.
+ * A decision as the router writes one: a tier and effort it knows, and a
+ * model id.
  */
 function isValidDecision(v: unknown): v is Decision {
   return (
@@ -211,20 +186,16 @@ function isValidDecision(v: unknown): v is Decision {
     MODEL_ID.test(v.model) &&
     tierOfModel(v.model) === v.tier &&
     (EFFORTS as readonly unknown[]).includes(v.effort) &&
-    typeof v.confidence === "number" &&
-    Number.isFinite(v.confidence) &&
-    v.confidence >= 0 &&
-    v.confidence <= 1 &&
     // What `/jev` and the route line print from: a number where one is read.
-    [v.effortConfidence, v.heldWindow, v.heldBar].every((n) => n === undefined || isCount(n)) &&
+    [v.score, v.heldWindow].every((n) => n === undefined || isCount(n)) &&
     (v.heldCost === undefined ||
       (isRecord(v.heldCost) &&
         isCount(v.heldCost.stay) &&
         isCount(v.heldCost.go) &&
         (v.heldCost.limit === undefined || isCount(v.heldCost.limit)))) &&
-    [v.jevFailed, v.heldModel, v.decider].every((t) => t === undefined || typeof t === "string") &&
+    [v.failed, v.stayed, v.heldModel, v.domain, v.decider].every((t) => t === undefined || typeof t === "string") &&
     [v.held, v.outgrew, v.wanted].every((t) => t === undefined || (TIERS as readonly unknown[]).includes(t)) &&
-    [v.heldEffort, v.cappedEffort].every((t) => t === undefined || (EFFORTS as readonly unknown[]).includes(t))
+    [v.cappedEffort, v.askedEffort].every((t) => t === undefined || (EFFORTS as readonly unknown[]).includes(t))
   );
 }
 
@@ -279,8 +250,6 @@ export function unpack(raw: unknown): State | null {
   if (!Array.isArray(raw.spawned) || !Array.isArray(raw.replyAgents))
     return null;
   const pairs = (v: unknown): [string, Attempt][] | null => {
-    // Absent in a snapshot from before the field existed: nothing in flight.
-    if (v === undefined) return [];
     if (!Array.isArray(v)) return null;
     const out: [string, Attempt][] = [];
     for (const pair of v) {
@@ -340,63 +309,23 @@ export function unpack(raw: unknown): State | null {
     spent: isCount(raw.spent) ? raw.spent : 0,
     enabled: raw.enabled !== false,
     announce: raw.announce !== false,
-    // A snapshot from before this field exists has turns behind it.
     answered: raw.answered !== false,
-    // A bar outside 0–1 would hold every switch, or none.
-    sticky: typeof raw.sticky === "number" && raw.sticky > 0 && raw.sticky < 1 ? raw.sticky : null,
     ceiling: Object.fromEntries(TIERS.map((t) => [t, ceiling[t]])) as Ceiling,
-    // Absent (a snapshot from before this field existed) is left undefined
-    // — a signal to leave the environment's own JEV_ROUTER_EXCLUDE seeding
-    // alone — rather than defaulted to an empty array, which used to
-    // silently clear an env-seeded exclusion the moment such a snapshot was
-    // restored (the field never existed to preserve it).
-    excludedTiers:
-      raw.excludedTiers === undefined
-        ? undefined
-        : strings(raw.excludedTiers).filter((t) =>
-            (TIERS as readonly string[]).includes(t),
-          ),
-    compactOn: raw.compactOn !== false,
+    off: TIERS.filter((t) => strings(raw.off).includes(t)),
     priceCheck: raw.priceCheck !== false,
-    overridden:
-      raw.overridden === undefined
-        ? undefined
-        : strings(raw.overridden).filter((k): k is Overridable =>
-            (OVERRIDABLE as readonly string[]).includes(k),
-          ),
+    overridden: OVERRIDABLE.filter((k) => strings(raw.overridden).includes(k)),
     summarisedAgents: Array.isArray(raw.summarisedAgents)
       ? raw.summarisedAgents.filter((a): a is string => typeof a === "string")
       : [],
-    compaction: compactionOf(raw.compaction),
     unconfirmed:
       isRecord(raw.unconfirmed) && (raw.unconfirmed.was === null || isValidDecision(raw.unconfirmed.was))
         ? { was: raw.unconfirmed.was as Decision | null }
         : null,
     cacheExpired: raw.cacheExpired === true,
     cacheMarks: marksOf(raw.cacheMarks),
-    display:
-      typeof raw.display === "string" && (DISPLAY_MODES as readonly string[]).includes(raw.display)
-        ? (raw.display as DisplayMode)
-        : undefined,
+    display: DISPLAY_MODES.find((m) => m === raw.display) ?? "auto",
     decorations: savedDecorationsOf(raw.decorations),
     ...(typeof raw.savedAt === "number" && Number.isFinite(raw.savedAt) ? { savedAt: raw.savedAt } : {}),
-  };
-}
-
-/** A saved compaction with every field it needs, or null. */
-function compactionOf(raw: unknown): Compaction | null {
-  if (!isRecord(raw) || !isRecord(raw.calls)) return null;
-  const n = (v: unknown) => typeof v === "number" && Number.isFinite(v);
-  const c = raw.calls;
-  if (![raw.at, raw.kept, raw.of, raw.reduction, raw.ms, c.kept, c.cut, c.dropped].every(n)) return null;
-  return {
-    at: raw.at as number,
-    kept: raw.kept as number,
-    of: raw.of as number,
-    reduction: raw.reduction as number,
-    ms: raw.ms as number,
-    calls: { kept: c.kept as number, cut: c.cut as number, dropped: c.dropped as number },
-    ...(typeof raw.fallback === "string" ? { fallback: raw.fallback } : {}),
   };
 }
 

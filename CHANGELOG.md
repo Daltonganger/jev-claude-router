@@ -8,6 +8,17 @@
   into it.
 -->
 
+## 2.0.1 — 2027-01-02
+
+### Fixes
+
+- **Naming Fable on Pro gives Opus.** "use fable" in a prompt was ignored, so a
+  light question went to Haiku. It now runs on the heaviest tier the plan covers,
+  and so does a subagent that names a Fable model. During an offer both get Fable.
+- **A subagent keeps the model it was given.** Current Claude Code also announces
+  a subagent's run as a turn. It was taken for a prompt you typed: judged a second
+  time, moved off its model, and the main conversation moved with it.
+
 ## 2.0.0 — 2027-01-02
 
 The plugin no longer decides; it asks. Your router makes the whole decision, by

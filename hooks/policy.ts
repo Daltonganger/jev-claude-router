@@ -62,6 +62,8 @@ export type Decision = {
   wanted?: Tier;
   /** The tier was named in the prompt itself ("use opus"), so the router was not asked. */
   forced?: true;
+  /** The tier named, when the plan does not cover it: this is the heaviest one it does cover. */
+  unpaid?: Tier;
   /** The effort asked for, when the tier's ceiling capped this turn. */
   cappedEffort?: Effort;
   /**
@@ -158,13 +160,14 @@ export function decisionOf(answer: Answer, running: Decision | null = null): Dec
 
 /** What a turn keeps of the router's answer when it runs on another tier than the one named. */
 function answered(d: Decision): Partial<Decision> {
-  const { score, domain, decider, failed, forced } = d;
+  const { score, domain, decider, failed, forced, unpaid } = d;
   return {
     ...(score !== undefined ? { score } : {}),
     ...(domain !== undefined ? { domain } : {}),
     ...(decider !== undefined ? { decider } : {}),
     ...(failed !== undefined ? { failed } : {}),
     ...(forced !== undefined ? { forced } : {}),
+    ...(unpaid !== undefined ? { unpaid } : {}),
   };
 }
 
@@ -608,9 +611,14 @@ function negatedAt(text: string, matches: readonly RegExpMatchArray[]): Set<numb
   return bound;
 }
 
-/** A decision forced to the tier a prompt names. The router is not asked, so it runs at medium. */
-export function forcedDecision(tier: Tier): Decision {
-  return { tier, model: MODEL_OF[tier], effort: "medium", forced: true };
+/**
+ * A decision for the tier a prompt or a spawn names. One that is not offered,
+ * Fable on Pro, asks for the heaviest work there is: it gets the heaviest tier
+ * that is. Medium effort, as the router was not asked, or not about this.
+ */
+export function forcedDecision(named: Tier, offered: readonly Tier[] = TIERS): Decision {
+  const tier = offered.includes(named) ? named : offered.at(-1)!;
+  return { tier, model: MODEL_OF[tier], effort: "medium", forced: true, ...(tier !== named ? { unpaid: named } : {}) };
 }
 
 /**

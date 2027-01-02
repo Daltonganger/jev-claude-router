@@ -194,7 +194,7 @@ function isValidDecision(v: unknown): v is Decision {
         isCount(v.heldCost.go) &&
         (v.heldCost.limit === undefined || isCount(v.heldCost.limit)))) &&
     [v.failed, v.stayed, v.heldModel, v.domain, v.decider].every((t) => t === undefined || typeof t === "string") &&
-    [v.held, v.outgrew, v.wanted].every((t) => t === undefined || (TIERS as readonly unknown[]).includes(t)) &&
+    [v.held, v.outgrew, v.wanted, v.unpaid].every((t) => t === undefined || (TIERS as readonly unknown[]).includes(t)) &&
     [v.cappedEffort, v.askedEffort].every((t) => t === undefined || (EFFORTS as readonly unknown[]).includes(t))
   );
 }

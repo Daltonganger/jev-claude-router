@@ -37,11 +37,11 @@ reply        > ✳️ opus · high · score 2.04 code · mobius-1 · 241ms
 | 3 | `fable` | `claude-fable-5-2` | **never** |
 
 **On Pro, Fable is never chosen**, since it would run on paid credits. The
-router is not offered that level, "use fable" in a prompt is ignored, `/jev
-tiers on fable` is refused, and a subagent that names a Fable model is routed
-like any other. Pro is also what an unset `JEV_ROUTER_PLAN` means. The one way
-left is your own: a Fable you choose with `/model` still answers a turn the
-plugin leaves alone.
+router is not offered that level, `/jev tiers on fable` is refused, and "use
+fable" in a prompt or a subagent that names a Fable model gets Opus, the
+heaviest tier the plan covers. Pro is also what an unset `JEV_ROUTER_PLAN`
+means. The one way left is your own: a Fable you choose with `/model` still
+answers a turn the plugin leaves alone.
 
 **When Anthropic includes Fable in Pro for a while**, set the last day of that
 offer on the router. Every machine uses it from its next prompt, and stops by
@@ -153,6 +153,7 @@ its score, the line says so in words:
 | `kept opus: too long for haiku (310k)` | The conversation does not fit the other tier. |
 | `capped from max` | More effort was asked for than the ceiling allows. |
 | `your pick` | You named the tier in your prompt. |
+| `you picked fable, not in your plan` | It ran on the heaviest tier your plan covers. |
 | `no score: timed out after 3000ms` | The router did not answer; the turn stayed where it was. |
 | `> ⚠️ not routed: <reason>` | Nothing to stay on either: the session model answered. |
 | `opus-5-5 ⚠ asked opus-5-6` | Another model answered than was asked for. |

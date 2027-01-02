@@ -4722,11 +4722,25 @@ describe("register: on Pro nothing ever runs on Fable", () => {
     assert.equal(await turn(kit, "p4", "design the migration"), "claude-opus-5-6");
   });
 
-  test("not by a subagent that names it: that one is routed, and with no answer runs on the best tier left", async () => {
+  test("a prompt that names it gets Opus, the heaviest the plan covers, however light the question", async () => {
+    const kit = await started();
+    kit.setTier("haiku", "low");
+    assert.equal(await turn(kit, "h1", "use fable. what is 3+3?"), "claude-opus-5-6");
+    assert.match((await run(kit, "")).text, /opus·(?:medium|high) .*you picked fable, not in your plan/);
+    assert.equal(await turn(kit, "h2", "use haiku. what is 3+3?"), "claude-haiku-5-5");
+    assert.equal(await turn(kit, "h3", "don't use fable. what is 3+3?"), "claude-haiku-5-5");
+    kit.fail();
+    assert.equal(await turn(kit, "h4", "use fable. what is 3+3?"), "claude-opus-5-6", "also when the router does not answer");
+    await run(kit, "tiers off opus");
+    assert.equal(await turn(kit, "h5", "use fable. what is 3+3?"), "claude-sonnet-5-6", "the heaviest that is left");
+  });
+
+  test("not by a subagent that names it: that one runs on the heaviest tier the plan covers", async () => {
     const kit = await started();
     for (const named of ["fable", "fable[1m]", "claude-fable-5-2"]) assert.equal(await spawn(kit, named), "claude-opus-5-6", named);
     kit.setTier("haiku", "low");
-    assert.equal(await spawn(kit, "fable"), "claude-haiku-5-5", "the router's pick for the task");
+    assert.equal(await spawn(kit, "fable"), "claude-opus-5-6", "however light the task");
+    assert.equal(await spawn(kit, undefined), "claude-haiku-5-5", "one that names nothing is routed");
     kit.fail();
     assert.equal(await spawn(kit, "fable"), "claude-opus-5-6");
     const asked = kit.fetches();
@@ -4750,6 +4764,9 @@ describe("register: on Pro nothing ever runs on Fable", () => {
     assert.equal(await turn(kit, "o4", "use fable and plan the rollback"), "claude-opus-5-6");
     assert.equal(await spawn(kit, "fable"), "claude-opus-5-6");
     assert.match((await run(kit, "")).text, /plan\s+pro: fable never chosen/);
+    const fresh = await started();
+    fresh.setTier("fable", "xhigh", { offer: until });
+    assert.equal(await spawn(fresh, "fable"), "claude-fable-5-2", "the spawn's own answer opens it too");
   });
 
   test("an offer that is over opens nothing, and /jev tiers off keeps Fable out of one that runs", async () => {
@@ -4773,6 +4790,26 @@ describe("register: on Pro nothing ever runs on Fable", () => {
     assert.equal(await spawn(kit, "fable"), "fable");
     assert.equal(kit.fetches(), 0);
   });
+});
+
+test("register: a subagent's own turn.start changes nothing of its spawn or of the main loop (2027-01-02)", async () => {
+  const kit = load({ JEV_ROUTER_PLAN: "pro" });
+  const step = async (turnId: string, agentId?: string) => {
+    let sent: { model?: string; effort?: string } = {};
+    await collect(
+      kit.hooks.get("turn.step")!(kit.$, { turnId, index: 0, model: "claude-opus-5-6", ...(agentId ? { agentId } : {}) }, (e: { model: string }) => ((sent = e), answeredBy(e.model))),
+    );
+    return sent.model;
+  };
+  kit.setTier("haiku", "low");
+  await kit.hooks.get("turn.start")!(kit.$, { text: "ask an agent", turnId: "main" }, async (e: unknown) => e);
+  await kit.hooks.get("agent.spawn")!(kit.$, { prompt: "say ok", description: "d", fork: false, model: "fable" }, async () => ({ agentId: "agent-1" }));
+  const asked = kit.fetches();
+  kit.setTier("sonnet", "medium");
+  await kit.hooks.get("turn.start")!(kit.$, { text: "say ok", turnId: "sub", agentId: "agent-1" }, async (e: unknown) => e);
+  assert.equal(kit.fetches(), asked, "its task is not judged a second time");
+  assert.equal(await step("sub", "agent-1"), "claude-opus-5-6", "Fable on Pro is Opus");
+  assert.equal(await step("main"), "claude-haiku-5-5", "and the reply it belongs to goes on as it was");
 });
 
 describe("register: the router's address and key", () => {

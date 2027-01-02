@@ -191,6 +191,7 @@ function stepUp(
  * when it was not.
  */
 function pickOf(d: Decision): string {
+  if (d.unpaid !== undefined) return `you picked ${d.unpaid}, not in your plan`;
   const named = d.held ?? d.wanted ?? d.outgrew ?? d.tier;
   return named === d.tier ? "your pick" : `you picked ${named}`;
 }
@@ -558,7 +559,7 @@ export function attemptOf(text: string, asked: Asked, offered: readonly Tier[], 
     return { ...head, skipped: asked.reason };
   }
 
-  const picked = forced !== null ? forcedDecision(forced) : decisionOf((asked as Asked & { ok: true }).answer, running);
+  const picked = forced !== null ? forcedDecision(forced, offered) : decisionOf((asked as Asked & { ok: true }).answer, running);
   let decision = picked;
   if (economics !== undefined) {
     // First of all, can the tier take a prompt this long? A turn carrying more
@@ -664,10 +665,21 @@ export function routerBypassed(text: string): Attempt {
  * A spawned subagent's outcome from the router's answer to its task. Nothing
  * is held to: a subagent starts with an empty conversation, so there is no
  * cache to protect, and the tier named in the person's prompt was for the main
- * loop.
+ * loop. `named` is a tier the spawn asked for that the plan does not cover.
  */
-export function spawnAttemptOf(description: string, asked: Asked, agent: AgentTag, ceiling: Ceiling = ceilingAt("max")): Attempt {
+export function spawnAttemptOf(
+  description: string,
+  asked: Asked,
+  agent: AgentTag,
+  ceiling: Ceiling = ceilingAt("max"),
+  named: Tier | null = null,
+  offered: readonly Tier[] = TIERS,
+): Attempt {
   const head = { prompt: kept(description), ms: asked.ms, kind: "agent" as const, agent };
+  if (named !== null) {
+    const decision = forcedDecision(named, offered);
+    return { ...head, decision: capTo({ ...decision, effort: (asked.ok && asked.answer.effort) || decision.effort }, ceiling) };
+  }
   // Without a score there is no reason to take it off the model it would have had.
   if (!asked.ok || asked.answer.failed !== null)
     return { ...head, skipped: asked.ok ? asked.answer.failed! : asked.reason };

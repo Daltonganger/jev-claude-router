@@ -361,11 +361,11 @@ function offeredBy(settings: Settings): Tier[] {
   return offeredTiers(settings.off, settings.plan, settings.offer);
 }
 
-/** Whether a spawn names a model the plan does not cover: a full id, or a tier's own alias. */
-function outsidePlan(model: unknown, { plan, offer }: Settings): boolean {
-  if (typeof model !== "string") return false;
+/** The tier a spawn names that the plan does not cover, by a full id or its own alias; null for any other. */
+function outsidePlan(model: unknown, { plan, offer }: Settings): Tier | null {
+  if (typeof model !== "string") return null;
   const tier = TIER_ALIAS.exec(model)?.[1]?.toLowerCase() ?? tierOfModel(model);
-  return planExcludes(plan, offer).some((t) => t === tier);
+  return planExcludes(plan, offer).find((t) => t === tier) ?? null;
 }
 
 /**
@@ -1552,6 +1552,10 @@ export function register(on: On) {
   on("turn.start", async ($, e, next) => {
     // Nothing to grade: the turn is the engine's to run as it is.
     if (typeof e.text !== "string") return next(e);
+    // A subagent's run, settled when it was spawned. Claude Code 2.1.358 raises
+    // this for one too, its agentId not in the types: read as typed, its task
+    // was judged twice, lost the model it was given, and moved the main loop.
+    if ((e as { agentId?: string }).agentId !== undefined) return next(e);
     settings = await seedSettings($, settings);
     if (snapshotKey === undefined) opened(await openSession($, restoreOnKey));
     // After the restore: a resumed session's own /jev off or on is what
@@ -1590,7 +1594,14 @@ export function register(on: On) {
     const typed = !notification && !nudge;
     // `NOJEV` first: the turn is not the router's, whatever else it says.
     const bypass = typed && skipsRouter(e.text);
-    const forced = typed && !bypass && settings.allowOverride ? parseOverride(e.text, offeredTiers(settings.off, settings.plan)) : null;
+    const unpaid = planExcludes(settings.plan);
+    const named =
+      typed && !bypass && settings.allowOverride
+        ? parseOverride(e.text, [...offeredTiers(settings.off, settings.plan), ...unpaid])
+        : null;
+    // One the plan leaves out may be open in an offer, which only the router
+    // knows: it is asked first.
+    const forced = named !== null && unpaid.includes(named) ? null : named;
     // A restored session model is checked against the engine's once: when
     // it has changed, a placeholder seeded from the old one no longer says
     // what the session runs on, and holding to it would send a model the
@@ -1704,8 +1715,7 @@ export function register(on: On) {
           : undefined;
       const asked: Asked =
         asking === null ? { ok: false, reason: "you named the tier, so the router was not asked", ms: 0 } : await asking;
-      // Whether an offer opens the plan's other tiers came with the answer, so
-      // only now can the prompt name one of those.
+      // With the answer came whether an offer opens the plan's other tiers.
       const offered = offeredBy(settings);
       attempt = attemptOf(
         e.text,
@@ -1713,7 +1723,7 @@ export function register(on: On) {
         offered,
         {
           running,
-          forced: forced ?? (settings.allowOverride ? parseOverride(e.text, offered) : null),
+          forced: named,
           ceiling,
           upgradeMax: settings.upgradeMax,
           price: settings.priceCheck,
@@ -2326,7 +2336,7 @@ export function register(on: On) {
     // it, and the reply's summary waits for it like any other.
     settings = await seedSettings($, settings);
     const unpaid = outsidePlan(e.model, settings);
-    if (!enabled || e.fork || (e.model !== undefined && !unpaid) || typeof e.prompt !== "string") {
+    if (!enabled || e.fork || (e.model !== undefined && unpaid === null) || typeof e.prompt !== "string") {
       const started = await next(e);
       if (started.agentId !== undefined) replyAgents.add(started.agentId);
       return started;
@@ -2342,19 +2352,16 @@ export function register(on: On) {
     }
 
     const description = typeof e.description === "string" ? e.description : "";
+    const asked = await ask($, settings, e.prompt, { client: "Claude Code (subagent)" });
     const attempt = spawnAttemptOf(
       description,
-      await ask($, settings, e.prompt, { client: "Claude Code (subagent)" }),
+      asked,
       { ...(typeof e.subagentType === "string" ? { type: e.subagentType } : {}), label: description },
       settings.ceiling,
+      unpaid,
+      offeredBy(settings),
     );
-    const started = await next(
-      "decision" in attempt
-        ? { ...e, model: attempt.decision.model }
-        : unpaid
-          ? { ...e, model: MODEL_OF[offeredBy(settings).at(-1)!] }
-          : e,
-    );
+    const started = await next("decision" in attempt ? { ...e, model: attempt.decision.model } : e);
     // Recorded once it started: a spawn another hook denied ran nowhere,
     // and is not an agent of the reply.
     if (started.agentId !== undefined) record(attempt);
